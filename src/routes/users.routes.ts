@@ -274,7 +274,13 @@ router.delete(
  *             schema:
  *               $ref: '#/components/schemas/ApiSuccessResponse'
  *       400:
- *         description: User ID missing, or update failed
+ *         description: Update failed
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       401:
+ *         description: Not authenticated
  *         content:
  *           application/json:
  *             schema:
