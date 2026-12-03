@@ -38,7 +38,18 @@ An unhealthy Docker status is only reported by Docker. Whether the container is 
 |----------|---------|----------|---------|
 | `MONGODB_URI` | Complete MongoDB connection string (`mongodb://` or `mongodb+srv://`). Validated at startup; the API then connects before listening and exits with code 1 if the database is unreachable | Yes (startup) | none (a missing or blank value stops startup) |
 
-**Files:** `src/config/runtime.ts` (validation), `src/server.ts`, `scripts/*.ts`
+**Files:** `src/config/runtime.ts` (validation), `src/config/database.ts` (database selection and connection), `src/server.ts`, `scripts/*.ts`
+
+### Application database name
+The application database is `cervitechdb`. It is defined once, as `APP_DATABASE_NAME` in `src/config/database.ts`, and passed to Mongoose as the `dbName` connection option. There is no environment variable for it.
+
+`dbName` and the URI path do different jobs:
+- **`dbName` (`cervitechdb`)** decides where data is read and written. It overrides any database path in `MONGODB_URI`, so a URI without a path never falls back to MongoDB's `test` database.
+- **The URI's authentication database** decides where the credentials are verified. It is the `authSource` parameter if present; otherwise the database path in the URI; otherwise `admin`. Setting `dbName` does not change it, so authentication works exactly as the URI describes.
+
+Do not change the path in an existing `MONGODB_URI` to `cervitechdb` to "fix" database selection: if the URI has no `authSource`, that would also change the authentication database and can break sign-in.
+
+The API and every script in `scripts/` connect through `connectDatabase` in `src/config/database.ts` and validate `MONGODB_URI` with the same rules as startup, so they always target the same database. Scripts print `Target database: cervitechdb` and never print the connection string. The read-only audit (`npm run audit:backoffice-passwords`) and migration dry runs connect with Mongoose's automatic collection and index creation disabled; see `DOCKER_DEPLOYMENT.md` for how to run them.
 
 ### TypeORM Configuration (Legacy)
 Not read by any code. The TypeORM configuration file has been removed; do not set these.
