@@ -218,12 +218,11 @@ export class UserController {
   // -------------------------
   // Update user profile
   // -------------------------
+  // The id comes only from req.user (the verified token's stored account),
+  // never from Id/id/_id in the body, so a caller cannot update another account.
   static async updateUser(req: AuthenticatedRequest, res: Response) {
-    const userId = req.user?.userId ?? req.body.Id ?? req.body.id ?? req.body._id;
-    if (!userId) {
-      sendError(res, 400, 'User ID is required.');
-      return;
-    }
+    const userId = requireAuthenticatedUserId(req, res);
+    if (!userId) return;
 
     try {
       const normalizedUpdate: {
