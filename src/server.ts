@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { logger } from './utils/logger';
 import { createApp } from './app';
 import { validateStartupConfig } from './config/runtime';
+import { connectDatabase } from './config/database';
 import { startMonthlyReminderJob, runMonthlyReminderCatchUp } from './jobs/monthlyReminder.job';
 import { startSubscriptionSyncJob } from './jobs/subscriptionSync.job';
 import { startPushReminderJobs } from './jobs/pushReminders.job';
@@ -62,9 +63,8 @@ export async function startServer(): Promise<http.Server> {
   const { port, mongoUri } = validateStartupConfig();
   const app = createApp();
 
-  await mongoose.connect(mongoUri, {
-    dbName: 'cervitechdb', // 👈 force your app to use "cervitech" database
-  });
+  // Always the application database (APP_DATABASE_NAME), whatever the URI path.
+  await connectDatabase(mongoUri);
   await AuthRateLimitBucket.init();
   logger.info('MongoDB connected');
 

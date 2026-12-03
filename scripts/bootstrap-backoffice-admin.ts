@@ -12,9 +12,12 @@
  * then run: npx tsx scripts/bootstrap-backoffice-admin.ts
  * For a new empty collection, also provide username, email, first and last
  * name. For an existing account, provide its exact username to promote it.
+ * The script uses the API's database (src/config/database.ts), whatever
+ * database path MONGODB_URI contains.
  */
 
 import mongoose from 'mongoose';
+import { APP_DATABASE_NAME, connectDatabase, readMongoUri } from '../src/config/database';
 import BackofficeUser from '../src/models/BackOfficeUser';
 import BackofficeSecurityState, {
   ACTIVE_BACKOFFICE_ADMIN_STATE_ID,
@@ -38,7 +41,7 @@ async function syncActiveAdminCount() {
 }
 
 async function main() {
-  const mongoUri = process.env.MONGODB_URI;
+  const { uri: mongoUri } = readMongoUri();
   const username = process.env.BACKOFFICE_BOOTSTRAP_USERNAME?.trim();
   const suppliedPassword = process.env.BACKOFFICE_BOOTSTRAP_PASSWORD;
 
@@ -59,7 +62,8 @@ async function main() {
   }
 
   try {
-    await mongoose.connect(mongoUri);
+    console.log(`Target database: ${APP_DATABASE_NAME}`);
+    await connectDatabase(mongoUri);
 
     const activeAdminCount = await BackofficeUser.countDocuments({
       accessLevel: BACKOFFICE_ACCESS_LEVEL.ADMIN,

@@ -24,6 +24,7 @@
 
 import mongoose from 'mongoose';
 import AppUser from '../src/models/AppUser';
+import { APP_DATABASE_NAME, connectDatabase, readMongoUri } from '../src/config/database';
 
 // ---- EDIT THIS LIST ----
 const EMAILS: string[] = [
@@ -32,9 +33,9 @@ const EMAILS: string[] = [
 // -------------------------
 
 async function main() {
-  const MONGODB_URI = process.env.MONGODB_URI;
-  if (!MONGODB_URI) {
-    console.error('MONGODB_URI is not set. Run this with the right .env file loaded (see usage comment at top of this file).');
+  const { uri: MONGODB_URI, error: uriError } = readMongoUri();
+  if (uriError !== null) {
+    console.error(`${uriError} Run this with the right .env file loaded (see usage comment at top of this file).`);
     process.exit(1);
   }
 
@@ -43,8 +44,9 @@ async function main() {
     process.exit(1);
   }
 
-  console.log(`Connecting to ${MONGODB_URI.replace(/\/\/.*@/, '//<redacted>@')} ...`);
-  await mongoose.connect(MONGODB_URI);
+  // Name the target database only; the connection string is never printed.
+  console.log(`Target database: ${APP_DATABASE_NAME}`);
+  await connectDatabase(MONGODB_URI);
 
   const normalizedEmails = EMAILS.map((e) => e.trim().toLowerCase());
 
