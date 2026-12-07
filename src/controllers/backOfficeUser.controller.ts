@@ -9,6 +9,7 @@ import { singleString } from '../utils/compat.util';
 import type { IBackofficeUser } from '../models/BackOfficeUser';
 import type { backOfficeUserModel } from '../types/backOfficeUserModel.types';
 import { validateBackofficeInput } from '../validation/backOfficeUserValidation';
+import { enforceResetRequestAddressLimit } from '../middlewares/authRateLimit.middleware';
 import {
   createBackofficeUserSchema,
   updateBackofficeProfileSchema,
@@ -107,6 +108,9 @@ class BackOfficeUserController {
       req.body
     );
     if (validation.error !== null) return sendError(res, 400, validation.error);
+
+    // SEC-03: counted for every valid address, before any account lookup.
+    if (!(await enforceResetRequestAddressLimit(res, validation.value.email))) return;
 
     try {
       const data = await backofficeUserService.sendPasswordResetToken(validation.value.email);

@@ -147,6 +147,20 @@ async function findSecurityActor(actorId: string) {
     .lean<Record<string, unknown>>();
 }
 
+/** Password-reset addresses are matched trimmed and lowercased (SEC-03). */
+function normalizeResetEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+/**
+ * Finds the back-office account for a normalized reset address. Back-office
+ * emails are stored as entered, so the match is case-insensitive (collation
+ * strength 2) and an account stored with mixed case still resolves.
+ */
+function findBackofficeUserByResetEmail(normalizedEmail: string) {
+  return BackofficeUser.findOne({ email: normalizedEmail }).collation({ locale: "en", strength: 2 });
+}
+
 async function updateAccessWhileLocked(
   id: string,
   actorId: string,
@@ -275,10 +289,16 @@ class BackofficeUserService {
 
   static async sendPasswordResetToken(email: string) {
     try {
-      const user = await BackofficeUser.findOne({ email });
+      const normalizedEmail = normalizeResetEmail(email);
+      const user = await findBackofficeUserByResetEmail(normalizedEmail);
       if (user) {
         // Never return the OTP, including when OTP_DEBUG is enabled.
-        await OtpService.issueResetCode(user.email, user.username);
+        await OtpService.issueResetCode({
+          realm: 'BACKOFFICE_USER',
+          accountId: String(user._id),
+          email: normalizedEmail,
+          username: user.username,
+        });
       }
     } catch (error) {
       // Keep the public response identical for unknown accounts and mail or
@@ -292,10 +312,14 @@ class BackofficeUserService {
   }
 
   static async verifyResetOtp(email: string, otp: string) {
-    const user = await BackofficeUser.findOne({ email });
+    const normalizedEmail = normalizeResetEmail(email);
+    const user = await findBackofficeUserByResetEmail(normalizedEmail);
     if (!user) throw new Error("Invalid or expired OTP");
 
-    await OtpService.verifyResetCode(email, otp);
+    await OtpService.verifyResetCode(
+      { realm: 'BACKOFFICE_USER', accountId: String(user._id), email: normalizedEmail },
+      otp
+    );
 
     const resetToken = TokenUtil.generateToken(String(user._id), 'password_reset', undefined, 'BACKOFFICE_USER');
 

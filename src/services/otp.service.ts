@@ -1,4 +1,4 @@
-import OtpCode from '../models/OtpCode';
+import OtpCode, { OTP_REALMS, OTP_RESET_PURPOSE, type OtpRealm } from '../models/OtpCode';
 import { HashUtil } from '../utils/hash';
 import { OTP_CONFIG, generateOtpCode } from '../utils/otp.util';
 import { EmailUtils } from '../utils/EmailService/emailutils';
@@ -6,60 +6,84 @@ import { logger } from '../utils/logger';
 
 const GENERIC_RESET_MESSAGE =
   'If the account exists, a password reset code has been sent to the email';
-const OTP_PURPOSE = 'password_reset';
-const OTP_DEBUG = process.env.OTP_DEBUG === 'true';
+
+/** The account a reset code belongs to. */
+export interface OtpSubject {
+  realm: OtpRealm;
+  accountId: string;
+  email: string;
+}
+
+/**
+ * Query scope for one account's reset codes (SEC-03). Every read, count and
+ * delete uses all four fields, so a code issued for one realm or account can
+ * never be found, counted, replaced or verified for another. Records written
+ * before the realm/account fields existed match no scope and cannot verify.
+ */
+function resetCodeScope({ realm, accountId, email }: OtpSubject) {
+  // Fail loudly rather than build a filter with an undefined field, which a
+  // query would otherwise drop and match more records than intended.
+  if (!OTP_REALMS.includes(realm)) throw new Error('Unknown OTP realm');
+  const account = String(accountId ?? '').trim();
+  if (!account) throw new Error('OTP account is required');
+
+  return {
+    realm,
+    purpose: OTP_RESET_PURPOSE[realm],
+    email: email.toLowerCase().trim(),
+    accountId: account,
+  };
+}
 
 export class OtpService {
   static genericMessage() {
     return GENERIC_RESET_MESSAGE;
   }
 
-  static async issueResetCode(email: string, username: string): Promise<{ code?: string }> {
-    const normalized = email.toLowerCase().trim();
+  /**
+   * Issues and emails a reset code. Never returns or logs the code, whatever
+   * OTP_DEBUG says. Throws if the email cannot be sent; callers must keep their
+   * public response generic.
+   */
+  static async issueResetCode(subject: OtpSubject & { username: string }): Promise<void> {
+    const scope = resetCodeScope(subject);
 
     const recent = await OtpCode.findOne({
-      email: normalized,
-      purpose: OTP_PURPOSE,
+      ...scope,
       createdAt: { $gt: new Date(Date.now() - OTP_CONFIG.resendCooldownSeconds * 1000) },
     });
-    if (recent) return {};
+    if (recent) return;
 
     const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
     const recentCount = await OtpCode.countDocuments({
-      email: normalized,
-      purpose: OTP_PURPOSE,
+      ...scope,
       createdAt: { $gt: hourAgo },
     });
-    if (recentCount >= OTP_CONFIG.hourlyCap) return {};
+    if (recentCount >= OTP_CONFIG.hourlyCap) return;
 
     const code = generateOtpCode();
     const hashed = await HashUtil.hash(code);
 
-    await OtpCode.deleteMany({ email: normalized, purpose: OTP_PURPOSE });
+    await OtpCode.deleteMany(scope);
     await OtpCode.create({
-      email: normalized,
+      ...scope,
       code: hashed,
-      purpose: OTP_PURPOSE,
       attempts: 0,
       expiresAt: new Date(Date.now() + OTP_CONFIG.expiryMinutes * 60 * 1000),
     });
 
     try {
-      await EmailUtils.sendPasswordResetOtpEmail(normalized, username, code);
+      await EmailUtils.sendPasswordResetOtpEmail(scope.email, subject.username, code);
     } catch (err: any) {
-      logger.error('Failed to send OTP email', { error: err });
+      logger.error('Failed to send OTP email', { realm: scope.realm, error: err });
       throw new Error('Failed to send password reset email');
     }
-
-    return OTP_DEBUG ? { code } : {};
   }
 
-  static async verifyResetCode(email: string, otp: string): Promise<void> {
-    const normalized = email.toLowerCase().trim();
-
+  /** Verifies and consumes the latest unexpired code for exactly this account. */
+  static async verifyResetCode(subject: OtpSubject, otp: string): Promise<void> {
     const record = await OtpCode.findOne({
-      email: normalized,
-      purpose: OTP_PURPOSE,
+      ...resetCodeScope(subject),
       expiresAt: { $gt: new Date() },
     }).sort({ createdAt: -1 });
 

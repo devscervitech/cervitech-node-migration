@@ -91,6 +91,11 @@ router.put('/change-password', authenticateJWT, authorizeRole('APP_USER'), AuthC
  *   post:
  *     tags: [Auth]
  *     summary: Send a password reset OTP to the given email
+ *     description: >
+ *       The response is the same whether or not an account exists, including
+ *       when the email cannot be delivered. It never contains the reset code
+ *       (OTP_DEBUG has no effect on it). The code works only for this app-user
+ *       account.
  *     requestBody:
  *       required: true
  *       content:
@@ -99,7 +104,7 @@ router.put('/change-password', authenticateJWT, authorizeRole('APP_USER'), AuthC
  *             $ref: '#/components/schemas/AppUserResetRequest'
  *     responses:
  *       200:
- *         description: If the account exists, an OTP is sent
+ *         description: Generic response whether or not the account exists; if it does, an OTP is emailed. The response never includes the OTP.
  *         content:
  *           application/json:
  *             schema:
@@ -111,7 +116,23 @@ router.put('/change-password', authenticateJWT, authorizeRole('APP_USER'), AuthC
  *             schema:
  *               $ref: '#/components/schemas/ApiErrorResponse'
  *       429:
- *         description: Password-reset request limit exceeded
+ *         description: >
+ *           Password-reset request limit exceeded: more than 5 requests from this
+ *           client IP in 15 minutes, or more than 10 requests for this email
+ *           address in the current hour. The address limit counts app-user and
+ *           back-office reset requests together, whether or not an account exists.
+ *         headers:
+ *           Retry-After:
+ *             description: Seconds until the limit window resets
+ *             schema:
+ *               type: integer
+ *               minimum: 1
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       503:
+ *         description: Rate-limit storage temporarily unavailable
  *         content:
  *           application/json:
  *             schema:
