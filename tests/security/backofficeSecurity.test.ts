@@ -211,22 +211,33 @@ describe('back-office password and account data security', () => {
     expect(update.mock.calls[0][1]).toEqual({ firstName: 'Augusta' });
   });
 
-  it('does not return an OTP even if the OTP service returns one in debug mode', async () => {
-    vi.spyOn(BackofficeUser, 'findOne').mockResolvedValue({
-      email: 'ada@example.com',
-      username: 'ada',
+  it('does not return an OTP and binds the code to the back-office realm and account', async () => {
+    vi.spyOn(BackofficeUser, 'findOne').mockReturnValue({
+      collation: vi.fn().mockResolvedValue({
+        _id: 'backoffice-id',
+        email: 'ada@example.com',
+        username: 'ada',
+      }),
     } as any);
-    vi.spyOn(OtpService, 'issueResetCode').mockResolvedValue({ code: '001234' });
+    const issue = vi.spyOn(OtpService, 'issueResetCode').mockResolvedValue(undefined);
 
     const result = await BackofficeUserService.sendPasswordResetToken('ada@example.com');
 
     expect(result).toEqual({ message: OtpService.genericMessage() });
     expect(result).not.toHaveProperty('otp');
     expect(result).not.toHaveProperty('code');
+    expect(issue).toHaveBeenCalledWith({
+      realm: 'BACKOFFICE_USER',
+      accountId: 'backoffice-id',
+      email: 'ada@example.com',
+      username: 'ada',
+    });
   });
 
   it('returns the same public reset response for unknown email addresses', async () => {
-    vi.spyOn(BackofficeUser, 'findOne').mockResolvedValue(null as any);
+    vi.spyOn(BackofficeUser, 'findOne').mockReturnValue({
+      collation: vi.fn().mockResolvedValue(null),
+    } as any);
 
     const result = await BackofficeUserService.sendPasswordResetToken('missing@example.com');
 

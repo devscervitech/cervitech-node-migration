@@ -165,9 +165,22 @@ export class AuthService {
       return { success: true, message: OtpService.genericMessage() };
     }
 
-    const { code } = await OtpService.issueResetCode(user.email, user.username);
+    try {
+      await OtpService.issueResetCode({
+        realm: 'APP_USER',
+        accountId: String(user._id),
+        email: user.email,
+        username: user.username,
+      });
+    } catch (error) {
+      // SEC-03: same public response as an unknown address. Mail or OTP
+      // failures stay in server logs; no provider detail or code is returned.
+      logger.error('App password reset request failed', {
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
 
-    return { success: true, message: OtpService.genericMessage(), otp: code };
+    return { success: true, message: OtpService.genericMessage() };
   }
 
   static async verifyResetOtp({email, otp}: VerifyOtpRequest): Promise<VerifyOtpResponse> {
@@ -177,7 +190,10 @@ export class AuthService {
     }
 
     try {
-      await OtpService.verifyResetCode(email, otp);
+      await OtpService.verifyResetCode(
+        { realm: 'APP_USER', accountId: String(user._id), email: user.email },
+        otp
+      );
     } catch (err: any) {
       return { success: false, message: err.message || 'Invalid or expired OTP' };
     }

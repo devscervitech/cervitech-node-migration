@@ -198,14 +198,13 @@ Used for logging and UI indication of environment status.
 | `ENV_NUMBER_OF_RECORD_POST_BEFORE_SENDING_AVERAGE_NECK_ANGLE` | Neck angle records threshold (positive integer; other values fall back to the default) | `5` |
 | `ENV_DEFAULT_PROMPT` | Legacy: read into `ApplicationConstant`, but the value is never used | - |
 | `ENV_DB_CONN` | Legacy database connection string; not read by any code | - |
-| `OTP_DEBUG` | `true` returns the generated OTP in the reset-request response. Dev/test only | `false` |
+| `OTP_DEBUG` | Legacy; not read by any code. Password-reset codes are never returned in API responses or written to logs | - |
 | `REMINDER_JOB_ENABLED` | `false` disables the monthly re-engagement email job and its boot catch-up | enabled |
 | `REMINDER_CRON_SCHEDULE` | Cron schedule (UTC) for the monthly re-engagement email | `0 9 14 * *` |
 
 **Files:**
 - `src/utils/applicationConstants.ts`
 - `src/services/appUserServices/neckAngle.service.ts`
-- `src/services/otp.service.ts`
 - `src/jobs/monthlyReminder.job.ts`
 
 ---
@@ -238,7 +237,7 @@ Used for logging and UI indication of environment status.
 - `PORT` (defaults to 8000)
 - `NODE_ENV` (the Docker image sets `production`; when unset, the localhost CORS fallback applies)
 - `TRUST_PROXY_HOPS` (defaults to 0; set it to the exact proxy count behind a reverse proxy)
-- `LOG_LEVEL`, `OTP_DEBUG`, `REMINDER_JOB_ENABLED`, `REMINDER_CRON_SCHEDULE`, `PUSH_ALERT_SLACK_WEBHOOK_URL`
+- `LOG_LEVEL`, `REMINDER_JOB_ENABLED`, `REMINDER_CRON_SCHEDULE`, `PUSH_ALERT_SLACK_WEBHOOK_URL`
 - Color constants (have empty string defaults)
 
 ### Not read by the application
