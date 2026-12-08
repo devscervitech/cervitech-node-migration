@@ -56,6 +56,51 @@ const definition: swaggerJSDoc.OAS3Definition = {
       AppUserResetRequest: fromJoi(appUserResetRequestSchema),
       AppUserVerifyResetOtpRequest: fromJoi(appUserVerifyResetOtpSchema),
       TransactionRequest: fromJoi(transactionSchema),
+      TransactionEntitlementResponse: {
+        type: 'object',
+        description:
+          'Result of a verified Google Play purchase. Contains no profile fields or device/push tokens.',
+        required: [
+          'transactionId',
+          'status',
+          'entitlementStatus',
+          'hasPaid',
+          'productId',
+          'basePlanId',
+          'expiryTime',
+        ],
+        properties: {
+          transactionId: { type: 'string' },
+          status: {
+            type: 'integer',
+            enum: [0, 1, 2],
+            description: 'Transaction status: 0 Pending, 1 Completed, 2 Failed.',
+          },
+          entitlementStatus: { type: 'string', enum: ['entitled', 'pending', 'not_entitled'] },
+          hasPaid: {
+            type: 'boolean',
+            description: "The user's premium flag after this request was processed.",
+          },
+          productId: {
+            type: 'string',
+            example: 'cervitech_premium_01',
+            description: 'Play product ID reported by Google for the verified line item.',
+          },
+          basePlanId: {
+            type: 'string',
+            example: 'cervitech-123',
+            description: 'Base-plan ID submitted as subscriptionId and verified on the same line item.',
+          },
+          expiryTime: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      TransactionErrorResponse: {
+        type: 'object',
+        properties: {
+          error: { type: 'string' },
+          code: { type: 'string', example: 'PURCHASE_BASE_PLAN_MISMATCH' },
+        },
+      },
       GoalTurnOnRequest: fromJoi(goalTurnOnSchema),
       CreateBackofficeUserRequest: fromJoi(createBackofficeUserSchema),
       UpdateBackofficeProfileRequest: fromJoi(updateBackofficeProfileSchema),

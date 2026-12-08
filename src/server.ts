@@ -5,12 +5,14 @@ import mongoose from 'mongoose';
 import { logger } from './utils/logger';
 import { createApp } from './app';
 import { validateStartupConfig } from './config/runtime';
+import { connectDatabase } from './config/database';
 import { startMonthlyReminderJob, runMonthlyReminderCatchUp } from './jobs/monthlyReminder.job';
 import { startSubscriptionSyncJob } from './jobs/subscriptionSync.job';
 import { startPushReminderJobs } from './jobs/pushReminders.job';
 import { startGoalCycleSummaryJob } from './jobs/goalCycleSummary.job';
 import { startPushReceiptsJob } from './jobs/pushReceipts.job';
 import AuthRateLimitBucket from './models/AuthRateLimitBucket';
+import OtpCode from './models/OtpCode';
 
 /** Docker's default stop grace period is 10s; exit before SIGKILL arrives. */
 const SHUTDOWN_TIMEOUT_MS = 8000;
@@ -62,10 +64,12 @@ export async function startServer(): Promise<http.Server> {
   const { port, mongoUri } = validateStartupConfig();
   const app = createApp();
 
-  await mongoose.connect(mongoUri, {
-    dbName: 'cervitechdb', // 👈 force your app to use "cervitech" database
-  });
+  // Always the application database (APP_DATABASE_NAME), whatever the URI path.
+  await connectDatabase(mongoUri);
   await AuthRateLimitBucket.init();
+  // SEC-03: build the OTP realm/account isolation index whether or not
+  // automatic index creation is enabled; startup fails if it cannot.
+  await OtpCode.createIndexes();
   logger.info('MongoDB connected');
 
   const server = http.createServer(app);

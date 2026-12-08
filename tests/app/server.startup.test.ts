@@ -14,6 +14,7 @@ const jobs = vi.hoisted(() => ({
   startGoalCycleSummaryJob: vi.fn(),
   startPushReceiptsJob: vi.fn(),
   rateLimitInit: vi.fn(async () => undefined),
+  otpCreateIndexes: vi.fn(async () => undefined),
 }));
 
 vi.mock('../../src/jobs/monthlyReminder.job', () => ({
@@ -25,9 +26,16 @@ vi.mock('../../src/jobs/pushReminders.job', () => ({ startPushReminderJobs: jobs
 vi.mock('../../src/jobs/goalCycleSummary.job', () => ({ startGoalCycleSummaryJob: jobs.startGoalCycleSummaryJob }));
 vi.mock('../../src/jobs/pushReceipts.job', () => ({ startPushReceiptsJob: jobs.startPushReceiptsJob }));
 vi.mock('../../src/models/AuthRateLimitBucket', () => ({ default: { init: jobs.rateLimitInit } }));
+// Keep the real named exports (OtpService needs OTP_REALMS and
+// OTP_RESET_PURPOSE); only the model's index build is replaced.
+vi.mock('../../src/models/OtpCode', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/models/OtpCode')>()),
+  default: { createIndexes: jobs.otpCreateIndexes },
+}));
 
 import { handleStartupFailure, startServer } from '../../src/server';
 import { REQUIRED_SIGNING_SECRETS } from '../../src/config/runtime';
+import { logger } from '../../src/utils/logger';
 
 const jobStarters = [
   jobs.startMonthlyReminderJob,
@@ -79,7 +87,65 @@ describe('startServer', () => {
 
     await expect(startServer()).rejects.toThrow('index build failed');
     expect(createServer).not.toHaveBeenCalled();
+    expect(jobs.otpCreateIndexes).not.toHaveBeenCalled();
     for (const start of jobStarters) expect(start).not.toHaveBeenCalled();
+  });
+
+  it('rejects without listening or starting jobs when the OTP index cannot be built, and exits non-zero', async () => {
+    const dbPassword = 'otp-index-db-password';
+    vi.stubEnv('MONGODB_URI', `mongodb://otp-user:${dbPassword}@127.0.0.1:27017/cervitech-test`);
+    vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
+    jobs.otpCreateIndexes.mockRejectedValueOnce(new Error('OTP index build failed'));
+    const createServer = vi.spyOn(http, 'createServer');
+
+    const error = await startServer().catch((e: unknown) => e);
+
+    expect((error as Error).message).toBe('OTP index build failed');
+    expect(jobs.rateLimitInit).toHaveBeenCalledTimes(1);
+    expect(createServer).not.toHaveBeenCalled();
+    for (const start of jobStarters) expect(start).not.toHaveBeenCalled();
+
+    // The existing startup-failure path: one log line, exit code 1, forced exit.
+    vi.useFakeTimers();
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    vi.spyOn(mongoose, 'disconnect').mockResolvedValue(undefined);
+    const logError = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+
+    await handleStartupFailure(error);
+
+    expect(process.exitCode).toBe(1);
+    expect(logError).toHaveBeenCalledWith('Server startup failed; exiting', error);
+    const logged = JSON.stringify(logError.mock.calls, (_key, value) =>
+      value instanceof Error ? { name: value.name, message: value.message, stack: value.stack } : value
+    );
+    expect(logged).not.toContain(dbPassword);
+    expect(logged).not.toContain('otp-user:');
+    expect(logged).not.toContain('mongodb://');
+    vi.advanceTimersByTime(1000);
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it('connects, builds the rate-limit and OTP indexes, then listens and starts jobs, in that order', async () => {
+    const connect = vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
+    const createServer = vi.spyOn(http, 'createServer');
+
+    const server = await startServer();
+    try {
+      const order = [
+        connect,
+        jobs.rateLimitInit,
+        jobs.otpCreateIndexes,
+        createServer,
+        jobs.startMonthlyReminderJob,
+      ].map((fn) => fn.mock.invocationCallOrder[0]);
+
+      expect(order.every((position) => typeof position === 'number')).toBe(true);
+      expect([...order].sort((a, b) => a - b)).toEqual(order);
+      expect(jobs.otpCreateIndexes).toHaveBeenCalledTimes(1);
+      expect(server.listening).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('rejects invalid PORT before connecting to MongoDB', async () => {

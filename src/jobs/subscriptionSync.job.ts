@@ -57,7 +57,8 @@ export const startSubscriptionSyncJob = () => {
           try {
             const verification = await GooglePlayService.verifySubscriptionPurchase({
               packageName: record.packageName!,
-              subscriptionId: record.subscriptionId!,
+              // Records store the submitted base-plan ID in subscriptionId.
+              basePlanId: record.subscriptionId!,
               purchaseToken: record.purchaseToken!,
             });
             record.status = verification.status === 'entitled' ? TRANSACTION_STATUS.Completed

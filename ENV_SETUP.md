@@ -36,7 +36,7 @@ Required to verify and accept purchases, not for startup. If any is unset, purch
 
 All have defaults:
 - `LOG_LEVEL` - Winston log level (default `info`)
-- `OTP_DEBUG` - Return the reset OTP in the API response; dev/test only (default `false`)
+- `OTP_DEBUG` - Legacy; not read by any code. Password-reset codes are never returned in API responses or written to logs
 - `REMINDER_JOB_ENABLED` - `false` disables the monthly re-engagement email job (enabled by default)
 - `REMINDER_CRON_SCHEDULE` - Cron schedule (UTC) for that job (default `0 9 14 * *`)
 - `PUSH_ALERT_SLACK_WEBHOOK_URL` - Slack webhook for push-delivery failure alerts; alerts are skipped when unset

@@ -14,7 +14,7 @@ The app-user limits are: signup 5/hour; login 10/15 minutes; reset request 5/15 
 
 - POST `/signup` — public — `AuthController.signup` — body: `username, email, password`
 - PUT `/change-password` — auth+role `APP_USER` — `AuthController.changePassword` — body: `oldPassword, newPassword`
-- POST `/request-reset` — public — `AuthController.sendPasswordToken` — body: `email` (sends a 6-digit OTP; returns `otp` in the response only when `OTP_DEBUG=true`)
+- POST `/request-reset` — public — `AuthController.sendPasswordToken` — body: `email` (sends a 6-digit OTP bound to the app-user account; always returns a generic message and never returns the OTP; 429 with `Retry-After` after 5 requests per IP per 15 minutes or 10 per email address per hour, the address limit shared with back-office resets)
 - POST `/verify-reset-otp` — public — `AuthController.verifyResetOtp` — body: `email, otp` (returns `data.token`, a short-lived reset JWT)
 - POST `/reset-password` — public — `AuthController.resetPassword` — body: `token, newPassword`
 - POST `/login` — public — `AuthController.authenticate` — body: `emailOrUsername, password`
@@ -26,7 +26,7 @@ The app-user limits are: signup 5/hour; login 10/15 minutes; reset request 5/15 
 
 - POST `/signup` — auth+role `BACKOFFICE_USER`+`ADMIN`+writable — `BackOfficeUserController.createUser` — body: user fields
 - POST `/login` — public — `BackOfficeUserController.loginController` — body: credentials
-- POST `/forgot-password` — public — `BackOfficeUserController.forgotPassword` — body: `email` (sends a 6-digit OTP; always returns a generic message and never returns the OTP)
+- POST `/forgot-password` — public — `BackOfficeUserController.forgotPassword` — body: `email` (sends a 6-digit OTP bound to the back-office account; always returns a generic message and never returns the OTP; 429 with `Retry-After` after 5 requests per IP per 15 minutes or 10 per email address per hour, the address limit shared with app-user resets)
 - POST `/verify-reset-otp` — public — `BackOfficeUserController.verifyResetOtp` — body: `email, otp` (returns `data.token`)
 - POST `/reset-password` — public — `BackOfficeUserController.resetPassword` — body: `token, newPassword`
 - POST `/logout` — auth+role `BACKOFFICE_USER` — `BackOfficeUserController.logoutController`

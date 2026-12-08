@@ -121,6 +121,9 @@ router.post("/login", backofficeLoginRateLimit, BackOfficeUserController.loginCo
  *   post:
  *     tags: [BackOfficeUser]
  *     summary: Send a password reset OTP to a back-office user's email
+ *     description: >
+ *       The code works only for this back-office account; an app-user code is
+ *       never accepted for back-office verification.
  *     requestBody:
  *       required: true
  *       content:
@@ -141,7 +144,23 @@ router.post("/login", backofficeLoginRateLimit, BackOfficeUserController.loginCo
  *             schema:
  *               $ref: '#/components/schemas/ApiErrorResponse'
  *       429:
- *         description: Password-reset request limit exceeded
+ *         description: >
+ *           Password-reset request limit exceeded: more than 5 requests from this
+ *           client IP in 15 minutes, or more than 10 requests for this email
+ *           address in the current hour. The address limit counts back-office and
+ *           app-user reset requests together, whether or not an account exists.
+ *         headers:
+ *           Retry-After:
+ *             description: Seconds until the limit window resets
+ *             schema:
+ *               type: integer
+ *               minimum: 1
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       503:
+ *         description: Rate-limit storage temporarily unavailable
  *         content:
  *           application/json:
  *             schema:

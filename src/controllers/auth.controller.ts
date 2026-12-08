@@ -6,6 +6,7 @@ import { TokenUtil } from '../utils/token.util';
 import TokenBlacklist from '../models/TokenBlacklist';
 import { logger } from '../utils/logger';
 import { sendSuccess, sendError } from '../utils/apiResponse';
+import { enforceResetRequestAddressLimit } from '../middlewares/authRateLimit.middleware';
 import {
   appUserChangePasswordSchema,
   appUserResetPasswordSchema,
@@ -153,10 +154,13 @@ export const AuthController = {
       );
       if (validation.error) return sendError(res, 400, validationMessage(validation.error));
 
-      const result = await AuthService.sendPasswordResetToken(validation.value);
-      const data = result.otp ? { otp: result.otp } : undefined;
+      // SEC-03: counted for every valid address, before any account lookup.
+      if (!(await enforceResetRequestAddressLimit(res, validation.value.email))) return;
 
-      return sendSuccess(res, data, result.message, 200);
+      const result = await AuthService.sendPasswordResetToken(validation.value);
+
+      // Never includes a reset code (OTP_DEBUG has no effect on responses).
+      return sendSuccess(res, undefined, result.message, 200);
     } catch (err: any) {
       logger.error('SendPasswordToken failed', { error: err });
       return sendError(res, 500, 'Internal server error');

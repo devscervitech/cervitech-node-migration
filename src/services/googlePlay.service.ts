@@ -8,6 +8,85 @@ export interface PlaySubscriptionVerification {
   status: PlayEntitlementStatus;
   subscriptionState: string | null;
   expiryTimeMillis: number | null;
+  // The Play product ID (e.g. cervitech_premium_01) and base-plan ID (e.g.
+  // cervitech-123) of the verified line item, as reported by Google.
+  productId: string;
+  basePlanId: string;
+}
+
+/**
+ * Play Console has two identifiers per subscription:
+ *   - the product ID (the subscription itself), e.g. `cervitech_premium_01`
+ *   - one base-plan ID per billing period, e.g. `cervitech-123` (monthly)
+ *     and `cervitech-1234` (yearly)
+ *
+ * GOOGLE_PLAY_SUBSCRIPTION_IDS is the allowlist of PRODUCT IDs. This map is
+ * the explicit list of base plans accepted for each product. The mobile app
+ * submits the base-plan ID in `subscriptionId`; it is accepted only if
+ * Google reports it on the same line item as an allowlisted product.
+ */
+export const PLAY_PRODUCT_BASE_PLANS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  cervitech_premium_01: Object.freeze(['cervitech-123', 'cervitech-1234']),
+});
+
+const SERVICE_ACCOUNT_KEY_INVALID_MESSAGE =
+  'Google Play service-account credentials are incorrectly formatted. A valid service-account JSON key (raw JSON or Base64-encoded JSON) is required.';
+
+const credentialsInvalid = () =>
+  new TransactionError('GOOGLE_PLAY_CREDENTIALS_INVALID', SERVICE_ACCOUNT_KEY_INVALID_MESSAGE, 500);
+
+// Strict Base64 (standard alphabet, padded). Whitespace/newlines are
+// removed first, since some secret stores wrap long values.
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+export interface GooglePlayServiceAccountCredentials {
+  type: 'service_account';
+  client_email: string;
+  private_key: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Parses GOOGLE_PLAY_SERVICE_ACCOUNT_KEY. Accepts either the raw service-account
+ * JSON (what the deployed environment uses) or the same JSON Base64-encoded.
+ * Both forms go through the same structural validation. Errors never include
+ * any part of the supplied value.
+ */
+export function parseServiceAccountKey(raw: string): GooglePlayServiceAccountCredentials {
+  const trimmed = raw.trim();
+  if (!trimmed) throw credentialsInvalid();
+
+  let json: string;
+  if (trimmed.startsWith('{')) {
+    json = trimmed;
+  } else {
+    const compact = trimmed.replace(/\s+/g, '');
+    if (!BASE64_PATTERN.test(compact)) throw credentialsInvalid();
+    json = Buffer.from(compact, 'base64').toString('utf8').trim();
+    if (!json.startsWith('{')) throw credentialsInvalid();
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    throw credentialsInvalid();
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw credentialsInvalid();
+
+  const candidate = parsed as Record<string, unknown>;
+  if (
+    candidate.type !== 'service_account' ||
+    typeof candidate.client_email !== 'string' ||
+    !candidate.client_email.includes('@') ||
+    typeof candidate.private_key !== 'string' ||
+    !candidate.private_key.includes('PRIVATE KEY')
+  ) {
+    throw credentialsInvalid();
+  }
+
+  return candidate as GooglePlayServiceAccountCredentials;
 }
 
 // #08: independently verifies Play purchases via the Android Publisher API
@@ -42,17 +121,7 @@ export class GooglePlayService {
         );
       }
 
-      let credentials: object;
-
-      try {
-        credentials = JSON.parse(raw);
-      } catch {
-        throw new TransactionError(
-          'GOOGLE_PLAY_CREDENTIALS_INVALID',
-          'Google Play service-account credentials are incorrectly formatted. A valid JSON key is required.',
-          500
-        );
-      }
+      const credentials = parseServiceAccountKey(raw);
 
       this.authClient = new google.auth.GoogleAuth({
         credentials,
@@ -67,16 +136,18 @@ export class GooglePlayService {
     return google.androidpublisher({ version: 'v3', auth: this.getAuth() });
   }
 
-  // subscriptionId/productId isn't needed by the v2 lookup call itself (the
-  // purchase token alone identifies the purchase); it's still accepted from
-  // the caller and stored on the transaction record for audit purposes.
+  // The v2 lookup itself needs only packageName + purchaseToken. basePlanId
+  // is the value the mobile app submits as `subscriptionId` (e.g.
+  // cervitech-123); it is checked against the explicit product → base-plan
+  // map before calling Google, then against the line item Google returns.
   static async verifySubscriptionPurchase(params: {
     packageName: string;
-    subscriptionId: string;
+    basePlanId: string;
     purchaseToken: string;
   }): Promise<PlaySubscriptionVerification> {
     const expectedPackage = process.env.GOOGLE_PLAY_PACKAGE_NAME;
 
+    // Product IDs only (e.g. cervitech_premium_01) — never base-plan IDs.
     const allowedProducts = (process.env.GOOGLE_PLAY_SUBSCRIPTION_IDS ?? '')
       .split(',')
       .map((value) => value.trim())
@@ -98,6 +169,22 @@ export class GooglePlayService {
       );
     }
 
+    // Allowlisted products that have known base plans. If none do, the
+    // allowlist is misconfigured (most likely base-plan IDs were entered
+    // instead of product IDs) and every purchase would be rejected; report
+    // that as a server configuration problem, not a client error.
+    const productsWithBasePlans = allowedProducts.filter((productId) =>
+      Object.prototype.hasOwnProperty.call(PLAY_PRODUCT_BASE_PLANS, productId)
+    );
+
+    if (!productsWithBasePlans.length) {
+      throw new TransactionError(
+        'GOOGLE_PLAY_CONFIGURATION_INVALID',
+        'Google Play purchase verification is misconfigured. The subscription allowlist must contain product IDs with known base plans.',
+        500
+      );
+    }
+
     if (params.packageName !== expectedPackage) {
       throw new TransactionError(
         'UNSUPPORTED_PACKAGE_NAME',
@@ -106,7 +193,11 @@ export class GooglePlayService {
       );
     }
 
-    if (!allowedProducts.includes(params.subscriptionId)) {
+    const isAcceptedBasePlan = (productId: string, basePlanId: string) =>
+      productsWithBasePlans.includes(productId) &&
+      PLAY_PRODUCT_BASE_PLANS[productId].includes(basePlanId);
+
+    if (!productsWithBasePlans.some((productId) => isAcceptedBasePlan(productId, params.basePlanId))) {
       throw new TransactionError(
         'UNSUPPORTED_SUBSCRIPTION_ID',
         'The supplied subscription ID is not supported by this application.',
@@ -131,7 +222,7 @@ export class GooglePlayService {
 
       logger.warn('Play purchase verification request failed', {
         packageName: params.packageName,
-        subscriptionId: params.subscriptionId,
+        basePlanId: params.basePlanId,
         httpStatus,
         errorCode,
         error: error?.message,
@@ -204,22 +295,46 @@ export class GooglePlayService {
       );
     }
 
-    if (!(data.lineItems ?? []).some((item) => item.productId === params.subscriptionId)) {
+    const lineItems = data.lineItems ?? [];
+
+    // productId and basePlanId must both match on the SAME line item — a
+    // purchase containing an allowlisted product on one line and the
+    // submitted base plan on another does not verify.
+    const matchingItems = lineItems.filter(
+      (item) =>
+        typeof item.productId === 'string' &&
+        item.offerDetails?.basePlanId === params.basePlanId &&
+        isAcceptedBasePlan(item.productId, params.basePlanId)
+    );
+
+    if (!matchingItems.length) {
+      const hasAllowedProduct = lineItems.some(
+        (item) => typeof item.productId === 'string' && productsWithBasePlans.includes(item.productId)
+      );
+
+      if (!hasAllowedProduct) {
+        throw new TransactionError(
+          'PURCHASE_PRODUCT_MISMATCH',
+          'The verified purchase does not match the requested subscription product.',
+          400
+        );
+      }
+
       throw new TransactionError(
-        'PURCHASE_PRODUCT_MISMATCH',
-        'The verified purchase does not match the requested subscription product.',
+        'PURCHASE_BASE_PLAN_MISMATCH',
+        'The verified purchase does not match the submitted subscription plan.',
         400
       );
     }
 
-    const expiryTimeMillis = (data.lineItems ?? [])
-      .filter((item) => item.productId === params.subscriptionId)
-      .reduce<number | null>((latest, item) => {
-        if (!item.expiryTime) return latest;
-        const t = new Date(item.expiryTime).getTime();
-        if (Number.isNaN(t)) return latest;
-        return latest === null ? t : Math.max(latest, t);
-      }, null);
+    const productId = matchingItems[0].productId!;
+
+    const expiryTimeMillis = matchingItems.reduce<number | null>((latest, item) => {
+      if (!item.expiryTime) return latest;
+      const t = new Date(item.expiryTime).getTime();
+      if (Number.isNaN(t)) return latest;
+      return latest === null ? t : Math.max(latest, t);
+    }, null);
     const notExpired = expiryTimeMillis !== null && expiryTimeMillis > Date.now();
 
     const state = data.subscriptionState ?? null;
@@ -235,6 +350,12 @@ export class GooglePlayService {
       status = 'not_entitled';
     }
 
-    return { status, subscriptionState: state, expiryTimeMillis };
+    return {
+      status,
+      subscriptionState: state,
+      expiryTimeMillis,
+      productId,
+      basePlanId: params.basePlanId,
+    };
   }
 }

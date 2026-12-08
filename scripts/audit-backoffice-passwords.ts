@@ -1,8 +1,14 @@
 /**
  * Read-only inventory of back-office password storage.
  *
- * Reports counts only. It never prints account identifiers or password values
- * and does not modify the database. Run with the intended environment loaded:
+ * Reports counts only. It never prints account identifiers, email addresses,
+ * password values or the connection string, and it issues only read queries.
+ * It connects to the API's database (src/config/database.ts) with Mongoose's
+ * automatic collection and index creation disabled, so connecting cannot
+ * create collections or build indexes. Stored accessLevel values are printed
+ * only when they are short and use a conservative character set.
+ *
+ * Run with the intended environment loaded:
  *   npx dotenv -e .env.dev -- npx tsx scripts/audit-backoffice-passwords.ts
  */
 
@@ -12,6 +18,8 @@ import BackofficeSecurityState, {
   ACTIVE_BACKOFFICE_ADMIN_STATE_ID,
 } from '../src/models/BackofficeSecurityState';
 import { BACKOFFICE_ACCESS_LEVEL } from '../src/enums/backofficeAccessLevel';
+import { APP_DATABASE_NAME, connectDatabase, readMongoUri } from '../src/config/database';
+import { formatAccessLevelForDisplay } from './lib/accessLevelDisplay';
 
 const BCRYPT_HASH = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/;
 
@@ -92,26 +100,25 @@ function safeUriShape(uri: string): string {
 }
 
 async function main() {
-  const mongoUri = process.env.MONGODB_URI;
-  if (!mongoUri) {
+  const rawUri = process.env.MONGODB_URI;
+  if (!rawUri) {
     console.error('MONGODB_URI is not set. Load the intended environment before running this audit.');
     process.exitCode = 1;
     return;
   }
 
-  const hasMongoScheme =
-    mongoUri.startsWith('mongodb://') || mongoUri.startsWith('mongodb+srv://');
-  console.log(`URI shape check (flags only): ${safeUriShape(mongoUri)}`);
-  if (!hasMongoScheme) {
-    console.error(
-      'MONGODB_URI must be the complete MongoDB connection URI beginning with mongodb:// or mongodb+srv://. No connection was attempted.'
-    );
+  console.log(`URI shape check (flags only): ${safeUriShape(rawUri)}`);
+  // Same validation as API startup (trimmed, mongodb:// or mongodb+srv://).
+  const { uri: mongoUri, error: uriError } = readMongoUri();
+  if (uriError !== null) {
+    console.error(`${uriError} No connection was attempted.`);
     process.exitCode = 1;
     return;
   }
 
   try {
-    await mongoose.connect(mongoUri);
+    console.log(`Target database: ${APP_DATABASE_NAME}`);
+    await connectDatabase(mongoUri, { autoCreateCollectionsAndIndexes: false });
 
     const [total, missingOrEmpty, unrecognizedHash, accessLevelCounts, activeAdminCount, adminState] = await Promise.all([
       BackofficeUser.countDocuments(),
@@ -129,13 +136,10 @@ async function main() {
           $not: BCRYPT_HASH,
         },
       }),
-      BackofficeUser.aggregate<{ _id: string; count: number }>([
-        {
-          $group: {
-            _id: { $ifNull: ['$accessLevel', '<missing>'] },
-            count: { $sum: 1 },
-          },
-        },
+      // Missing and null values group under null; formatAccessLevelForDisplay
+      // shows them as <missing>, distinct from any stored string.
+      BackofficeUser.aggregate<{ _id: unknown; count: number }>([
+        { $group: { _id: '$accessLevel', count: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
       BackofficeUser.countDocuments({
@@ -145,14 +149,14 @@ async function main() {
       BackofficeSecurityState.findById(ACTIVE_BACKOFFICE_ADMIN_STATE_ID).lean(),
     ]);
 
-    console.log('Back-office password audit (read-only)');
+    console.log(`Back-office password audit (read-only) of database ${APP_DATABASE_NAME}`);
     console.log(`Total accounts: ${total}`);
     console.log(`Missing or empty passwords: ${missingOrEmpty}`);
     console.log(`Non-bcrypt or unrecognized password values: ${unrecognizedHash}`);
     console.log(`Bcrypt-formatted password hashes: ${total - missingOrEmpty - unrecognizedHash}`);
     console.log('Existing accessLevel counts:');
     for (const { _id, count } of accessLevelCounts) {
-      console.log(`  ${_id}: ${count}`);
+      console.log(`  ${formatAccessLevelForDisplay(_id)}: ${count}`);
     }
     console.log(`Active ADMIN accounts: ${activeAdminCount}`);
     console.log(
@@ -161,7 +165,11 @@ async function main() {
     console.log(
       `Admin mutation lock: ${adminState?.adminMutationLocked === true ? 'held' : adminState ? 'released' : 'not initialized'}`
     );
-    console.log('No account identifiers or password values were output. No database writes were performed.');
+    console.log(
+      `Audit complete: counted back-office accounts, password storage formats, access levels, active administrators and the stored admin invariant in ${APP_DATABASE_NAME}. ` +
+        'Only read queries were issued, with automatic collection and index creation disabled. ' +
+        'No account identifiers, email addresses, password values or connection details were output.'
+    );
   } finally {
     await mongoose.disconnect();
   }

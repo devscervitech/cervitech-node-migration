@@ -38,7 +38,18 @@ An unhealthy Docker status is only reported by Docker. Whether the container is 
 |----------|---------|----------|---------|
 | `MONGODB_URI` | Complete MongoDB connection string (`mongodb://` or `mongodb+srv://`). Validated at startup; the API then connects before listening and exits with code 1 if the database is unreachable | Yes (startup) | none (a missing or blank value stops startup) |
 
-**Files:** `src/config/runtime.ts` (validation), `src/server.ts`, `scripts/*.ts`
+**Files:** `src/config/runtime.ts` (validation), `src/config/database.ts` (database selection and connection), `src/server.ts`, `scripts/*.ts`
+
+### Application database name
+The application database is `cervitechdb`. It is defined once, as `APP_DATABASE_NAME` in `src/config/database.ts`, and passed to Mongoose as the `dbName` connection option. There is no environment variable for it.
+
+`dbName` and the URI path do different jobs:
+- **`dbName` (`cervitechdb`)** decides where data is read and written. It overrides any database path in `MONGODB_URI`, so a URI without a path never falls back to MongoDB's `test` database.
+- **The URI's authentication database** decides where the credentials are verified. It is the `authSource` parameter if present; otherwise the database path in the URI; otherwise `admin`. Setting `dbName` does not change it, so authentication works exactly as the URI describes.
+
+Do not change the path in an existing `MONGODB_URI` to `cervitechdb` to "fix" database selection: if the URI has no `authSource`, that would also change the authentication database and can break sign-in.
+
+The API and every script in `scripts/` connect through `connectDatabase` in `src/config/database.ts` and validate `MONGODB_URI` with the same rules as startup, so they always target the same database. Scripts print `Target database: cervitechdb` and never print the connection string. The read-only audit (`npm run audit:backoffice-passwords`) and migration dry runs connect with Mongoose's automatic collection and index creation disabled; see `DOCKER_DEPLOYMENT.md` for how to run them.
 
 ### TypeORM Configuration (Legacy)
 Not read by any code. The TypeORM configuration file has been removed; do not set these.
@@ -153,13 +164,35 @@ Email is sent only through ACS. These are legacy variables:
 
 | Variable | Purpose | Required | Default |
 |----------|---------|----------|---------|
-| `GOOGLE_PLAY_SERVICE_ACCOUNT_KEY` | JSON key (single line) for a Google Cloud service account with Finance/Orders access in Play Console; used to verify purchase tokens against the Android Publisher API | Yes, for purchases* | - |
-| `GOOGLE_PLAY_PACKAGE_NAME` | Android package name the subscriptions belong to, e.g. `com.cervitech.app` | Yes, for purchases* | - |
-| `GOOGLE_PLAY_SUBSCRIPTION_IDS` | Comma-separated allowlist of subscription product IDs the server accepts, e.g. `premium_monthly,premium_yearly`; whitespace around commas is ignored | Yes, for purchases* | - |
+| `GOOGLE_PLAY_SERVICE_ACCOUNT_KEY` | Service-account key for the Google Play Android Developer API (see below). Accepts the **raw JSON key** on a single line (current deployed format) or, optionally, the **same JSON Base64-encoded**. Not a file path. | Yes, for purchases* | - |
+| `GOOGLE_PLAY_PACKAGE_NAME` | Android package name the subscriptions belong to. Must be `com.hashnet.cervitech`. | Yes, for purchases* | - |
+| `GOOGLE_PLAY_SUBSCRIPTION_IDS` | Comma-separated allowlist of Play subscription **product IDs**; whitespace around commas is ignored. Set to `cervitech_premium_01`. Do **not** put base-plan IDs here. | Yes, for purchases* | - |
 
 **Files:** `src/services/googlePlay.service.ts`, `src/jobs/subscriptionSync.job.ts`, `src/services/transaction.service.ts`
 
 *Required to accept payments, not for startup: the API starts without them. `POST /transaction` only accepts a Google Play `purchaseToken` that has been verified server-side. Submissions without one are rejected with `PURCHASE_TOKEN_INVALID` (400), and there is no unverified fallback. If any of the three variables is unset, purchases are rejected with `GOOGLE_PLAY_CONFIGURATION_MISSING` (500), and the 15-minute subscription-sync job logs a warning and skips each run.
+
+### Product ID vs base-plan ID
+
+Play Console has two identifiers per subscription, and they are not interchangeable:
+
+| Identifier | Value | Where it is used |
+|------------|-------|------------------|
+| Product ID | `cervitech_premium_01` | `GOOGLE_PLAY_SUBSCRIPTION_IDS` allowlist; Google's `lineItems[].productId` |
+| Base-plan ID (monthly) | `cervitech-123` | Sent by the app as `subscriptionId`; Google's `lineItems[].offerDetails.basePlanId` |
+| Base-plan ID (yearly) | `cervitech-1234` | Sent by the app as `subscriptionId`; Google's `lineItems[].offerDetails.basePlanId` |
+
+The accepted base plans for each product are defined in code (`PLAY_PRODUCT_BASE_PLANS` in `src/services/googlePlay.service.ts`), not in the environment. A purchase verifies only when one `purchases.subscriptionsv2` line item has an allowlisted `productId` **and** an `offerDetails.basePlanId` equal to the submitted `subscriptionId`. Adding a new base plan in Play Console requires a code change to that map.
+
+If `GOOGLE_PLAY_SUBSCRIPTION_IDS` contains no product with known base plans (for example, it was set to base-plan IDs by mistake), every purchase fails with `500 GOOGLE_PLAY_CONFIGURATION_INVALID`.
+
+### Service-account key
+
+- This is **not** the Firebase admin key. Create a dedicated service account in the Cloud project linked to Play Console, enable the *Google Play Android Developer API*, invite the service account's email in Play Console → Users and permissions, and grant it *View financial data, orders, and cancellation survey responses* and *Manage orders and subscriptions*.
+- **Raw JSON** (recommended, current format): paste the downloaded key file's contents as-is, e.g. `{"type":"service_account","project_id":"…","private_key":"-----BEGIN PRIVATE KEY-----\n…","client_email":"…@….iam.gserviceaccount.com",…}`.
+- **Base64** (optional): the same JSON file Base64-encoded, e.g. `base64 -w0 key.json`. Line-wrapped Base64 is also accepted.
+- Both forms must decode to a JSON object with `type: "service_account"`, a `client_email` and a PEM `private_key`; anything else fails with `500 GOOGLE_PLAY_CREDENTIALS_INVALID`. Error responses and logs never include the key or any part of it.
+- Play Console permission changes can take up to 24 hours to propagate. `500 GOOGLE_PLAY_AUTHENTICATION_FAILED` or `GOOGLE_PLAY_PERMISSION_DENIED` right after setup is usually propagation, not a wrong key.
 
 ---
 
@@ -187,14 +220,13 @@ Used for logging and UI indication of environment status.
 | `ENV_NUMBER_OF_RECORD_POST_BEFORE_SENDING_AVERAGE_NECK_ANGLE` | Neck angle records threshold (positive integer; other values fall back to the default) | `5` |
 | `ENV_DEFAULT_PROMPT` | Legacy: read into `ApplicationConstant`, but the value is never used | - |
 | `ENV_DB_CONN` | Legacy database connection string; not read by any code | - |
-| `OTP_DEBUG` | `true` returns the generated OTP in the reset-request response. Dev/test only | `false` |
+| `OTP_DEBUG` | Legacy; not read by any code. Password-reset codes are never returned in API responses or written to logs | - |
 | `REMINDER_JOB_ENABLED` | `false` disables the monthly re-engagement email job and its boot catch-up | enabled |
 | `REMINDER_CRON_SCHEDULE` | Cron schedule (UTC) for the monthly re-engagement email | `0 9 14 * *` |
 
 **Files:**
 - `src/utils/applicationConstants.ts`
 - `src/services/appUserServices/neckAngle.service.ts`
-- `src/services/otp.service.ts`
 - `src/jobs/monthlyReminder.job.ts`
 
 ---
@@ -227,7 +259,7 @@ Used for logging and UI indication of environment status.
 - `PORT` (defaults to 8000)
 - `NODE_ENV` (the Docker image sets `production`; when unset, the localhost CORS fallback applies)
 - `TRUST_PROXY_HOPS` (defaults to 0; set it to the exact proxy count behind a reverse proxy)
-- `LOG_LEVEL`, `OTP_DEBUG`, `REMINDER_JOB_ENABLED`, `REMINDER_CRON_SCHEDULE`, `PUSH_ALERT_SLACK_WEBHOOK_URL`
+- `LOG_LEVEL`, `REMINDER_JOB_ENABLED`, `REMINDER_CRON_SCHEDULE`, `PUSH_ALERT_SLACK_WEBHOOK_URL`
 - Color constants (have empty string defaults)
 
 ### Not read by the application
@@ -261,7 +293,7 @@ Used for logging and UI indication of environment status.
 - Use strong, unique values for all secrets
 - Rotate secrets regularly in production
 
-Google Play payments require `GOOGLE_PLAY_SUBSCRIPTION_IDS` (see section 8a). Legacy status-only payment submissions are rejected. Existing duplicate paymentRef records must be reconciled before creating the unique paymentRef index in production.
+Google Play payments require `GOOGLE_PLAY_SUBSCRIPTION_IDS`: a comma-separated allowlist of subscription **product** IDs (`cervitech_premium_01`), not base-plan IDs — see section 8a. Legacy status-only payment submissions are rejected. Existing duplicate paymentRef records must be reconciled before creating the unique paymentRef index in production.
 
 ### Logging and credential exposure response
 

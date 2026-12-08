@@ -1,14 +1,19 @@
 import mongoose from 'mongoose';
 import TransactionRecord, { ITransactionRecord } from '../models/TransactionRecord';
-import { TransactionViewModel } from '../types/transaction.types';
+import {
+  TransactionEntitlementResponse,
+  TransactionViewModel,
+} from '../types/transaction.types';
 import { AppUserService } from './appUserServices/appUserService.service';
 import { CustomException } from '../utils/customException';
 import { TransactionError } from '../utils/transactionError';
 import { TRANSACTION_STATUS } from '../enums/transaction';
-import { AppUserResponse } from '../viewmodels/ResponseRateViewModel';
 import { TransactionValidation } from '../validation/transactionValidation';
-import { GooglePlayService, PlayEntitlementStatus } from './googlePlay.service';
-import { logger } from '../utils/logger';
+import {
+  GooglePlayService,
+  PlayEntitlementStatus,
+  PlaySubscriptionVerification,
+} from './googlePlay.service';
 
 export class TransactionService {
   // Define your service methods here
@@ -85,10 +90,37 @@ export class TransactionService {
     return (await this.findByPaymentRef(paymentRef)) !== null;
   }
 
+  // The POST /transaction response. Built from the record and Google's
+  // verification only — never from the user profile — so no profile fields
+  // or device/push tokens can leak into it.
+  private static toEntitlementResponse(
+    record: ITransactionRecord,
+    verification: PlaySubscriptionVerification,
+    hasPaid: boolean
+  ): TransactionEntitlementResponse {
+    return {
+      transactionId: String(record._id),
+      status: record.status,
+      entitlementStatus: verification.status,
+      hasPaid,
+      productId: verification.productId,
+      basePlanId: verification.basePlanId,
+      expiryTime:
+        verification.expiryTimeMillis === null
+          ? null
+          : new Date(verification.expiryTimeMillis).toISOString(),
+    };
+  }
+
+  private static async currentHasPaid(appUserId: string): Promise<boolean> {
+    const user = await AppUserService.getAppUserResponse(appUserId);
+    return user.hasPaid === true;
+  }
+
   static async transactionRecords(
     appUserId: string,
     transactionVM: TransactionViewModel
-  ): Promise<AppUserResponse> {
+  ): Promise<TransactionEntitlementResponse> {
     const validationError = TransactionValidation.transactionValidation(transactionVM);
 
     if (validationError) {
@@ -115,27 +147,28 @@ export class TransactionService {
     // Joi's trim() validates a trimmed value but does not update transactionVM.
     const purchaseToken = transactionVM.purchaseToken?.trim();
     const packageName = transactionVM.packageName?.trim();
-    const subscriptionId = transactionVM.subscriptionId?.trim();
+    // Mobile contract: `subscriptionId` carries the base-plan ID
+    // (cervitech-123 / cervitech-1234), not the Play product ID.
+    const basePlanId = transactionVM.subscriptionId?.trim();
 
-    let status: number;
-    let paymentRef: string;
-
-    if (purchaseToken) {
-      const verification = await GooglePlayService.verifySubscriptionPurchase({
-        packageName: packageName!,
-        subscriptionId: subscriptionId!,
-        purchaseToken,
-      });
-
-      status = this.mapPlayStatusToTransactionStatus(verification.status);
-      paymentRef = purchaseToken;
-    } else {
+    if (!purchaseToken) {
       throw new TransactionError(
         'PURCHASE_TOKEN_INVALID',
         'A verified Google Play purchase token is required.',
         400
       );
     }
+
+    const verification = await GooglePlayService.verifySubscriptionPurchase({
+      packageName: packageName!,
+      basePlanId: basePlanId!,
+      purchaseToken,
+    });
+
+    // Only Google's entitlement state decides the status; a successful API
+    // response on its own (e.g. an expired or on-hold subscription) does not.
+    const status = this.mapPlayStatusToTransactionStatus(verification.status);
+    const paymentRef = purchaseToken;
 
     // A user can legitimately submit more than one transaction over their
     // lifetime — resubscribing after a lapse/cancellation, a plan change,
@@ -157,16 +190,22 @@ export class TransactionService {
         );
       }
       existingByRef.status = status;
+      existingByRef.productId = verification.productId;
+      // Keep the stored base plan in step with what Google just verified, so
+      // the record and the subscription-sync job's re-verification don't keep
+      // a stale plan after a replay with a different base plan.
+      existingByRef.subscriptionId = verification.basePlanId;
       await existingByRef.save();
       // Same user, same token, already on file — idempotent replay (e.g. a
       // restore-purchases call, or the client retrying after a timeout on
       // a response that actually landed). Re-run entitlement in case the
       // first attempt saved the record but didn't finish granting it, but
       // don't create a duplicate record.
-      if (status === TRANSACTION_STATUS.Completed) {
-        return this.grantEntitlement(existingByRef);
-      }
-      return AppUserService.getAppUserResponse(appUserId);
+      const hasPaid =
+        status === TRANSACTION_STATUS.Completed
+          ? await this.grantEntitlement(existingByRef)
+          : await this.currentHasPaid(appUserId);
+      return this.toEntitlementResponse(existingByRef, verification, hasPaid);
     }
 
     const transaction = new TransactionRecord({
@@ -178,7 +217,10 @@ export class TransactionService {
       description: transactionVM.description,
       purchaseToken,
       packageName,
-      subscriptionId,
+      // Stored as submitted (the base-plan ID) for audit, and re-used by the
+      // subscription-sync job when it re-verifies this record.
+      subscriptionId: basePlanId,
+      productId: verification.productId,
     });
 
     try {
@@ -190,27 +232,29 @@ export class TransactionService {
       return this.transactionRecords(appUserId, transactionVM);
     }
 
-    if (status === TRANSACTION_STATUS.Completed) {
-      return this.grantEntitlement(transaction);
-    }
+    const hasPaid =
+      status === TRANSACTION_STATUS.Completed
+        ? await this.grantEntitlement(transaction)
+        : await this.currentHasPaid(appUserId);
 
-    return AppUserService.getAppUserResponse(appUserId);
+    return this.toEntitlementResponse(transaction, verification, hasPaid);
   }
 
   // Grants hasPaid for a Completed transaction, guarding against granting
   // twice if the same record is ever re-processed (e.g. a future status
-  // re-check via the Play Developer API).
-  private static async grantEntitlement(transaction: ITransactionRecord): Promise<AppUserResponse> {
+  // re-check via the Play Developer API). Returns the user's resulting
+  // hasPaid flag.
+  private static async grantEntitlement(transaction: ITransactionRecord): Promise<boolean> {
     if (transaction.entitlementGranted) {
-      return AppUserService.getAppUserResponse(transaction.appUserId);
+      return this.currentHasPaid(transaction.appUserId);
     }
 
-    const response = await AppUserService.grantPaidEntitlement(transaction.appUserId);
+    const user = await AppUserService.grantPaidEntitlement(transaction.appUserId);
 
     transaction.entitlementGranted = true;
     await transaction.save();
 
-    return response;
+    return user.hasPaid === true;
   }
 
   static async getAllTransactionRecords(): Promise<TransactionViewModel[]> {

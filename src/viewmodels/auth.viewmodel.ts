@@ -35,9 +35,8 @@ export interface PasswordResetRequest {
 
 export interface PasswordResetResponse extends BaseServiceResponse {}
 
-export interface SendPasswordTokenResponse extends BaseServiceResponse {
-  otp?: string;
-}
+/** A reset request never returns the reset code (SEC-03). */
+export interface SendPasswordTokenResponse extends BaseServiceResponse {}
 
 export interface VerifyOtpRequest {
   email: string;
