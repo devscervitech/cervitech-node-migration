@@ -20,10 +20,14 @@
  *
  * Safe to re-run: the filter only matches records that are still invalid, so a
  * second run reports 0 affected and writes nothing.
+ *
+ * Uses the API's database (src/config/database.ts). A dry run connects with
+ * Mongoose's automatic collection and index creation disabled.
  */
 
 import mongoose from 'mongoose';
 import AppUser from '../src/models/AppUser';
+import { APP_DATABASE_NAME, connectDatabase, readMongoUri } from '../src/config/database';
 
 /** Must match `default` on AppUserSchema.prompt and the value signup writes. */
 const DEFAULT_PROMPT = 5;
@@ -40,11 +44,9 @@ const INVALID_PROMPT_FILTER = {
 type PromptGroup = { _id: unknown; count: number };
 
 async function main() {
-  const mongoUri = process.env.MONGODB_URI;
-  if (!mongoUri) {
-    console.error(
-      'MONGODB_URI is not set. Load the intended environment before running this migration.'
-    );
+  const { uri: mongoUri, error: uriError } = readMongoUri();
+  if (uriError !== null) {
+    console.error(`${uriError} Load the intended environment before running this migration.`);
     process.exitCode = 1;
     return;
   }
@@ -52,7 +54,10 @@ async function main() {
   const apply = process.argv.includes('--apply');
 
   try {
-    await mongoose.connect(mongoUri);
+    console.log(`Target database: ${APP_DATABASE_NAME}`);
+    // --apply keeps the default connection behaviour; a dry run must not
+    // create collections or indexes.
+    await connectDatabase(mongoUri, { autoCreateCollectionsAndIndexes: apply });
 
     const total = await AppUser.countDocuments({});
     const affected = await AppUser.countDocuments(INVALID_PROMPT_FILTER);

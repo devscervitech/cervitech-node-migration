@@ -5,9 +5,17 @@
  *
  * BACKOFFICE_ACCESS_LEVEL_MAP is JSON, for example:
  *   {"administrator":"ADMIN","staff":"OPERATOR"}
+ *
+ * Uses the API's database (src/config/database.ts). A dry run connects with
+ * Mongoose's automatic collection and index creation disabled and issues only
+ * read queries. Stored values are printed only when they are short and use a
+ * conservative character set; withheld values stay UNMAPPED, so --apply
+ * refuses to run until they have been reviewed in the database directly.
  */
 
 import mongoose from 'mongoose';
+import { APP_DATABASE_NAME, connectDatabase, readMongoUri } from '../src/config/database';
+import { formatAccessLevelForDisplay } from './lib/accessLevelDisplay';
 import BackofficeUser from '../src/models/BackOfficeUser';
 import BackofficeSecurityState, {
   ACTIVE_BACKOFFICE_ADMIN_STATE_ID,
@@ -43,9 +51,9 @@ function parseMapping(): Record<string, BackofficeAccessLevel> {
 }
 
 async function main() {
-  const mongoUri = process.env.MONGODB_URI;
-  if (!mongoUri) {
-    console.error('MONGODB_URI is not set. Load the intended environment before running this migration.');
+  const { uri: mongoUri, error: uriError } = readMongoUri();
+  if (uriError !== null) {
+    console.error(`${uriError} Load the intended environment before running this migration.`);
     process.exitCode = 1;
     return;
   }
@@ -54,7 +62,10 @@ async function main() {
 
   try {
     const mapping = parseMapping();
-    await mongoose.connect(mongoUri);
+    console.log(`Target database: ${APP_DATABASE_NAME}`);
+    // --apply keeps the default connection behaviour; a dry run must not
+    // create collections or indexes.
+    await connectDatabase(mongoUri, { autoCreateCollectionsAndIndexes: apply });
 
     const groups = await BackofficeUser.aggregate<AccessLevelGroup>([
       { $group: { _id: '$accessLevel', count: { $sum: 1 } } },
@@ -76,7 +87,9 @@ async function main() {
     console.log(`Mode: ${apply ? 'APPLY' : 'DRY RUN'}`);
     console.log('Access-level migration plan (counts only):');
     for (const row of plan) {
-      console.log(`  ${row.key}: ${row.count} account(s) -> ${row.target ?? 'UNMAPPED'}`);
+      console.log(
+        `  ${formatAccessLevelForDisplay(row.oldValue)}: ${row.count} account(s) -> ${row.target ?? 'UNMAPPED'}`
+      );
     }
 
     if (unmapped.length > 0) {

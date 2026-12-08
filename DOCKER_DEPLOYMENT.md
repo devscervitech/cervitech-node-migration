@@ -106,6 +106,22 @@ What each group affects:
 - **`FRONTEND_URL`:** an invalid value stops startup. If it is unset in production, browsers on other origins cannot call the API (mobile clients are unaffected).
 - `.env.example` also contains `JWT_SECRET` and `REDIS_URL`. Current application code does not read either; they are kept pending a decision.
 
+### Application database and operational scripts
+
+The API always stores data in the `cervitechdb` database (`APP_DATABASE_NAME` in `src/config/database.ts`), passed to Mongoose as `dbName`. The database path in `MONGODB_URI` (`/cervitech` in the example above) does not select the data database; it only names the authentication database when the URI has no `authSource`. See `ENVIRONMENT_VARIABLES.md` §2.
+
+The scripts in `scripts/` use the same `src/config/database.ts`, so they target the same database as the API. They are not in the production image (it contains only the compiled `dist/`, without `tsx` or `npx`). Run them from a checkout of the deployed commit after `npm ci`, with `MONGODB_URI` supplied by your secret manager or an untracked env file, never committed:
+
+```bash
+# Read-only inventory: counts only, no account identifiers or connection details
+npx dotenv -e .env.prod -- npm run audit:backoffice-passwords
+
+# Access-level migration plan: dry run by default, writes nothing
+npx dotenv -e .env.prod -- npm run migrate:backoffice-access-levels
+```
+
+Each script prints `Target database: cervitechdb` before connecting; stop if it is not the database you intend. The audit and the migration dry run connect with Mongoose's automatic collection and index creation disabled and issue only read queries. Stored access levels are printed only when they are short and use letters, digits, spaces, `_`, `.` or `-`; other values are withheld (shown with their length) and stay unmapped, so the migration cannot be applied until they have been reviewed in the database directly. Run either command against production only as part of an approved change. Applying the migration (`-- --apply`) writes data: follow `docs/BACKOFFICE_SECURITY.md` and stop the API first.
+
 ### Step 3: Start services
 ```bash
 docker-compose up -d
