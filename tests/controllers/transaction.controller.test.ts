@@ -66,7 +66,15 @@ describe('TransactionController.createTransactionRecord', () => {
 
   // Ensures successful transaction creation returns HTTP 201 and the service result.
   it('returns 201 when the transaction is created successfully', async () => {
-    const result = { success: true, message: 'Transaction created' };
+    const result = {
+      transactionId: 'txn-1',
+      status: 1,
+      entitlementStatus: 'entitled',
+      hasPaid: true,
+      productId: 'cervitech_premium_01',
+      basePlanId: 'cervitech-123',
+      expiryTime: '2027-01-06T14:06:49.000Z',
+    };
     transactionRecords.mockResolvedValueOnce(result);
 
     const res = makeRes();
