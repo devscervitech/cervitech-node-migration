@@ -153,13 +153,35 @@ Email is sent only through ACS. These are legacy variables:
 
 | Variable | Purpose | Required | Default |
 |----------|---------|----------|---------|
-| `GOOGLE_PLAY_SERVICE_ACCOUNT_KEY` | JSON key (single line) for a Google Cloud service account with Finance/Orders access in Play Console; used to verify purchase tokens against the Android Publisher API | Yes, for purchases* | - |
-| `GOOGLE_PLAY_PACKAGE_NAME` | Android package name the subscriptions belong to, e.g. `com.cervitech.app` | Yes, for purchases* | - |
-| `GOOGLE_PLAY_SUBSCRIPTION_IDS` | Comma-separated allowlist of subscription product IDs the server accepts, e.g. `premium_monthly,premium_yearly`; whitespace around commas is ignored | Yes, for purchases* | - |
+| `GOOGLE_PLAY_SERVICE_ACCOUNT_KEY` | Service-account key for the Google Play Android Developer API (see below). Accepts the **raw JSON key** on a single line (current deployed format) or, optionally, the **same JSON Base64-encoded**. Not a file path. | Yes, for purchases* | - |
+| `GOOGLE_PLAY_PACKAGE_NAME` | Android package name the subscriptions belong to. Must be `com.hashnet.cervitech`. | Yes, for purchases* | - |
+| `GOOGLE_PLAY_SUBSCRIPTION_IDS` | Comma-separated allowlist of Play subscription **product IDs**; whitespace around commas is ignored. Set to `cervitech_premium_01`. Do **not** put base-plan IDs here. | Yes, for purchases* | - |
 
 **Files:** `src/services/googlePlay.service.ts`, `src/jobs/subscriptionSync.job.ts`, `src/services/transaction.service.ts`
 
 *Required to accept payments, not for startup: the API starts without them. `POST /transaction` only accepts a Google Play `purchaseToken` that has been verified server-side. Submissions without one are rejected with `PURCHASE_TOKEN_INVALID` (400), and there is no unverified fallback. If any of the three variables is unset, purchases are rejected with `GOOGLE_PLAY_CONFIGURATION_MISSING` (500), and the 15-minute subscription-sync job logs a warning and skips each run.
+
+### Product ID vs base-plan ID
+
+Play Console has two identifiers per subscription, and they are not interchangeable:
+
+| Identifier | Value | Where it is used |
+|------------|-------|------------------|
+| Product ID | `cervitech_premium_01` | `GOOGLE_PLAY_SUBSCRIPTION_IDS` allowlist; Google's `lineItems[].productId` |
+| Base-plan ID (monthly) | `cervitech-123` | Sent by the app as `subscriptionId`; Google's `lineItems[].offerDetails.basePlanId` |
+| Base-plan ID (yearly) | `cervitech-1234` | Sent by the app as `subscriptionId`; Google's `lineItems[].offerDetails.basePlanId` |
+
+The accepted base plans for each product are defined in code (`PLAY_PRODUCT_BASE_PLANS` in `src/services/googlePlay.service.ts`), not in the environment. A purchase verifies only when one `purchases.subscriptionsv2` line item has an allowlisted `productId` **and** an `offerDetails.basePlanId` equal to the submitted `subscriptionId`. Adding a new base plan in Play Console requires a code change to that map.
+
+If `GOOGLE_PLAY_SUBSCRIPTION_IDS` contains no product with known base plans (for example, it was set to base-plan IDs by mistake), every purchase fails with `500 GOOGLE_PLAY_CONFIGURATION_INVALID`.
+
+### Service-account key
+
+- This is **not** the Firebase admin key. Create a dedicated service account in the Cloud project linked to Play Console, enable the *Google Play Android Developer API*, invite the service account's email in Play Console → Users and permissions, and grant it *View financial data, orders, and cancellation survey responses* and *Manage orders and subscriptions*.
+- **Raw JSON** (recommended, current format): paste the downloaded key file's contents as-is, e.g. `{"type":"service_account","project_id":"…","private_key":"-----BEGIN PRIVATE KEY-----\n…","client_email":"…@….iam.gserviceaccount.com",…}`.
+- **Base64** (optional): the same JSON file Base64-encoded, e.g. `base64 -w0 key.json`. Line-wrapped Base64 is also accepted.
+- Both forms must decode to a JSON object with `type: "service_account"`, a `client_email` and a PEM `private_key`; anything else fails with `500 GOOGLE_PLAY_CREDENTIALS_INVALID`. Error responses and logs never include the key or any part of it.
+- Play Console permission changes can take up to 24 hours to propagate. `500 GOOGLE_PLAY_AUTHENTICATION_FAILED` or `GOOGLE_PLAY_PERMISSION_DENIED` right after setup is usually propagation, not a wrong key.
 
 ---
 
@@ -261,7 +283,7 @@ Used for logging and UI indication of environment status.
 - Use strong, unique values for all secrets
 - Rotate secrets regularly in production
 
-Google Play payments require `GOOGLE_PLAY_SUBSCRIPTION_IDS` (see section 8a). Legacy status-only payment submissions are rejected. Existing duplicate paymentRef records must be reconciled before creating the unique paymentRef index in production.
+Google Play payments require `GOOGLE_PLAY_SUBSCRIPTION_IDS`: a comma-separated allowlist of subscription **product** IDs (`cervitech_premium_01`), not base-plan IDs — see section 8a. Legacy status-only payment submissions are rejected. Existing duplicate paymentRef records must be reconciled before creating the unique paymentRef index in production.
 
 ### Logging and credential exposure response
 

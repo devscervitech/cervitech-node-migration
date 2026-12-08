@@ -14,7 +14,12 @@ export interface ITransactionRecord extends Document {
   // for the subscription-sync job's periodic re-verification.
   purchaseToken?: string;
   packageName?: string;
+  // The base-plan ID the client submitted (e.g. cervitech-123), kept for
+  // audit and re-used by the subscription-sync job's re-verification.
   subscriptionId?: string;
+  // The Play product ID Google reported for the verified line item
+  // (e.g. cervitech_premium_01).
+  productId?: string;
   createdOn: Date;
   updatedOn?: Date;
   deletedOn?: Date;
@@ -33,6 +38,7 @@ const TransactionRecordSchema = new Schema<ITransactionRecord>({
   purchaseToken: { type: String },
   packageName: { type: String },
   subscriptionId: { type: String },
+  productId: { type: String },
   deletedOn: { type: Date },
 },
 { timestamps: { createdAt: 'createdOn', updatedAt: 'updatedOn' } });
