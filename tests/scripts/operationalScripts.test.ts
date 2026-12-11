@@ -16,6 +16,7 @@ const models = vi.hoisted(() => ({
   backofficeUser: { countDocuments: vi.fn(), aggregate: vi.fn(), updateMany: vi.fn() },
   securityState: { findById: vi.fn(), updateOne: vi.fn() },
   appUser: { countDocuments: vi.fn(), aggregate: vi.fn(), updateMany: vi.fn() },
+  jobRun: { findOne: vi.fn(), updateOne: vi.fn(), create: vi.fn() },
 }));
 
 vi.mock('../../src/models/BackOfficeUser', () => ({ default: models.backofficeUser }));
@@ -24,6 +25,7 @@ vi.mock('../../src/models/BackofficeSecurityState', () => ({
   ACTIVE_BACKOFFICE_ADMIN_STATE_ID: 'active-backoffice-admins',
 }));
 vi.mock('../../src/models/AppUser', () => ({ default: models.appUser }));
+vi.mock('../../src/models/JobRun', () => ({ default: models.jobRun }));
 
 const ROOT = path.resolve(__dirname, '../..');
 const DB_PASSWORD = 'fake-script-db-password';
@@ -38,6 +40,8 @@ const SCRIPTS = {
   'migrate-backoffice-access-levels.ts': () =>
     import('../../scripts/migrate-backoffice-access-levels'),
   'migrate-app-user-prompt.ts': () => import('../../scripts/migrate-app-user-prompt'),
+  'audit-monthly-reminder-deletions.ts': () =>
+    import('../../scripts/audit-monthly-reminder-deletions'),
 };
 const MONGODB_URI = `mongodb://ops-user:${DB_PASSWORD}@db.internal:27017/cervitech?authSource=admin`;
 
@@ -48,6 +52,7 @@ const DATABASE_CLIENTS = [
   'scripts/migrate-backoffice-access-levels.ts',
   'scripts/migrate-app-user-prompt.ts',
   'scripts/grant-premium.ts',
+  'scripts/audit-monthly-reminder-deletions.ts',
 ];
 
 function typescriptFiles(dir: string): string[] {
@@ -322,6 +327,187 @@ describe('operational scripts (test doubles, no database)', () => {
         autoCreateCollectionsAndIndexes: true,
       });
       expect(models.appUser.updateMany).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('audit-monthly-reminder-deletions', () => {
+    const NOVEMBER_RUN = {
+      status: 'completed',
+      startedAt: new Date('2026-11-14T09:00:00Z'),
+      totalFound: 40,
+      sent: 39,
+      failed: 1,
+    };
+    const DECEMBER_RUN = {
+      status: 'completed',
+      startedAt: new Date('2026-12-01T00:05:00Z'),
+      totalFound: 52,
+      sent: 50,
+      failed: 2,
+    };
+
+    /** The pre-fix monthly reminder recipient filter, restricted to soft-deleted accounts. */
+    const deletedRecipientFilter = (cutoff: Date) => ({
+      email: { $exists: true, $ne: null },
+      deleted: true,
+      $or: [{ lastLoginDateTime: { $lt: cutoff } }, { lastLoginDateTime: { $exists: false } }],
+    });
+
+    /** JobRun.findOne(...).lean() resolves to the run stored for the queried monthKey, or null. */
+    function mockRuns(runs: Record<string, Record<string, unknown>>) {
+      models.jobRun.findOne.mockImplementation(({ monthKey }: { monthKey: string }) => ({
+        lean: () => Promise.resolve(runs[monthKey] ?? null),
+      }));
+    }
+
+    /** Imports the script with the given arguments and waits for a failing exit code. */
+    async function runExpectingEarlyExit(args: string[] = []) {
+      const originalArgv = process.argv;
+      process.argv = [originalArgv[0], 'audit-monthly-reminder-deletions.ts', ...args];
+      try {
+        vi.resetModules();
+        await SCRIPTS['audit-monthly-reminder-deletions.ts']();
+        await vi.waitFor(() => expect(process.exitCode).toBe(1));
+      } finally {
+        process.argv = originalArgv;
+      }
+    }
+
+    beforeEach(() => {
+      // Drop implementations and queued values left by the other script suites.
+      models.jobRun.findOne.mockReset();
+      models.appUser.countDocuments.mockReset();
+      mockRuns({ '2026-11': NOVEMBER_RUN, '2026-12': DECEMBER_RUN });
+      models.appUser.countDocuments.mockResolvedValue(0);
+    });
+
+    it('connects to cervitechdb with automatic collection and index creation disabled', async () => {
+      await runScript('audit-monthly-reminder-deletions.ts');
+
+      expect(connectDatabase).toHaveBeenCalledOnce();
+      expect(connectDatabase).toHaveBeenCalledWith(MONGODB_URI, {
+        autoCreateCollectionsAndIndexes: false,
+      });
+      expect(output()).toContain('Target database: cervitechdb');
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('reports each month run status, totals and soft-deleted matches at startedAt minus 30 days', async () => {
+      models.appUser.countDocuments.mockResolvedValueOnce(3).mockResolvedValueOnce(5);
+
+      await runScript('audit-monthly-reminder-deletions.ts');
+      const text = output();
+
+      expect(text).toContain(
+        [
+          '2026-11: run status completed, started 2026-11-14T09:00:00.000Z',
+          '  Recorded totals: totalFound=40, sent=39, failed=1',
+          '  Soft-deleted accounts matching the run recipient filter (inactive since before 2026-10-15T09:00:00.000Z): 3 (estimate)',
+        ].join('\n')
+      );
+      expect(text).toContain(
+        [
+          '2026-12: run status completed, started 2026-12-01T00:05:00.000Z',
+          '  Recorded totals: totalFound=52, sent=50, failed=2',
+          '  Soft-deleted accounts matching the run recipient filter (inactive since before 2026-11-01T00:05:00.000Z): 5 (estimate)',
+        ].join('\n')
+      );
+      expect(text).toContain('Estimate caveat:');
+
+      expect(models.jobRun.findOne).toHaveBeenCalledTimes(2);
+      expect(models.jobRun.findOne).toHaveBeenNthCalledWith(1, { job: 'monthlyReminder', monthKey: '2026-11' });
+      expect(models.jobRun.findOne).toHaveBeenNthCalledWith(2, { job: 'monthlyReminder', monthKey: '2026-12' });
+      // Cutoffs are each run's startedAt minus exactly 30 days.
+      expect(models.appUser.countDocuments).toHaveBeenCalledTimes(2);
+      expect(models.appUser.countDocuments).toHaveBeenNthCalledWith(
+        1,
+        deletedRecipientFilter(new Date('2026-10-15T09:00:00.000Z'))
+      );
+      expect(models.appUser.countDocuments).toHaveBeenNthCalledWith(
+        2,
+        deletedRecipientFilter(new Date('2026-11-01T00:05:00.000Z'))
+      );
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('reports a month with no recorded run and does not count accounts for it', async () => {
+      mockRuns({ '2026-11': NOVEMBER_RUN });
+      models.appUser.countDocuments.mockResolvedValue(3);
+
+      await runScript('audit-monthly-reminder-deletions.ts');
+      const text = output();
+
+      expect(text).toContain('2026-12: no run recorded for 2026-12');
+      expect(text).toContain('  Recorded totals: totalFound=40, sent=39, failed=1');
+      expect(models.appUser.countDocuments).toHaveBeenCalledOnce();
+      expect(models.appUser.countDocuments).toHaveBeenCalledWith(
+        deletedRecipientFilter(new Date('2026-10-15T09:00:00.000Z'))
+      );
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('issues only read queries', async () => {
+      await runScript('audit-monthly-reminder-deletions.ts');
+
+      expect(models.jobRun.updateOne).not.toHaveBeenCalled();
+      expect(models.jobRun.create).not.toHaveBeenCalled();
+      expect(models.appUser.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('withholds unexpected stored values and prints no email address or connection details', async () => {
+      mockRuns({
+        '2026-11': { ...NOVEMBER_RUN, status: EMAIL_VALUE },
+        '2026-12': { ...DECEMBER_RUN, status: ESCAPE_SEQUENCE_VALUE, totalFound: EMAIL_VALUE },
+      });
+
+      await runScript('audit-monthly-reminder-deletions.ts');
+      const text = output();
+
+      expect(text).toContain('2026-11: run status <unrecognized>, started 2026-11-14T09:00:00.000Z');
+      expect(text).toContain('2026-12: run status <unrecognized>, started 2026-12-01T00:05:00.000Z');
+      expect(text).toContain('  Recorded totals: totalFound=n/a, sent=50, failed=2');
+      expect(text).not.toContain(EMAIL_VALUE);
+      expectNoSensitiveOutput(text);
+    });
+
+    it('does not connect or echo the value when MONGODB_URI is not a MongoDB URI', async () => {
+      vi.stubEnv('MONGODB_URI', `https://ops-user:${DB_PASSWORD}@db.internal`);
+      vi.resetModules();
+      await SCRIPTS['audit-monthly-reminder-deletions.ts']();
+      await vi.waitFor(() => expect(process.exitCode).toBe(1));
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+      expectNoSensitiveOutput(output());
+    });
+
+    it('--month=YYYY-MM audits only the requested month', async () => {
+      mockRuns({
+        '2027-01': { ...NOVEMBER_RUN, startedAt: new Date('2027-01-01T00:05:00Z') },
+      });
+      models.appUser.countDocuments.mockResolvedValue(7);
+
+      await runScript('audit-monthly-reminder-deletions.ts', ['--month=2027-01']);
+      const text = output();
+
+      expect(models.jobRun.findOne).toHaveBeenCalledOnce();
+      expect(models.jobRun.findOne).toHaveBeenCalledWith({ job: 'monthlyReminder', monthKey: '2027-01' });
+      expect(models.appUser.countDocuments).toHaveBeenCalledOnce();
+      expect(models.appUser.countDocuments).toHaveBeenCalledWith(
+        deletedRecipientFilter(new Date('2026-12-02T00:05:00.000Z'))
+      );
+      expect(text).toContain('2027-01: run status completed, started 2027-01-01T00:05:00.000Z');
+      expect(text).toContain('inactive since before 2026-12-02T00:05:00.000Z): 7 (estimate)');
+      expect(text).not.toContain('2026-11');
+    });
+
+    it('rejects a malformed --month value without connecting', async () => {
+      await runExpectingEarlyExit(['--month=2027-13']);
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(models.jobRun.findOne).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+      expectNoSensitiveOutput(output());
     });
   });
 });
