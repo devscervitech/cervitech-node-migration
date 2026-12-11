@@ -40,6 +40,10 @@ async function executeReminderRun(now: Date, runId: Types.ObjectId): Promise<Rem
 
   const inactiveUsers = await AppUser.find({
     email: { $exists: true, $ne: null },
+    // Soft-deleted accounts keep their email and can no longer log in, so without
+    // this they match the inactivity filter every month. `$ne: true` keeps legacy
+    // documents with no `deleted` field. Same convention as pushReminders.job.ts.
+    deleted: { $ne: true },
     $or: [
       { lastLoginDateTime: { $lt: cutoff } },
       { lastLoginDateTime: { $exists: false } },

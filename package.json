@@ -15,6 +15,7 @@
     "test:watch": "vitest",
     "test:file": "vitest run",
     "audit:backoffice-passwords": "tsx scripts/audit-backoffice-passwords.ts",
+    "audit:monthly-reminder-deletions": "tsx scripts/audit-monthly-reminder-deletions.ts",
     "migrate:backoffice-access-levels": "tsx scripts/migrate-backoffice-access-levels.ts",
     "migrate:app-user-prompt": "tsx scripts/migrate-app-user-prompt.ts",
     "bootstrap:backoffice-admin": "tsx scripts/bootstrap-backoffice-admin.ts"
@@ -37,12 +38,13 @@
     "@types/swagger-ui-express": "^4.1.8",
     "dotenv-cli": "^8.0.0",
     "esbuild": "^0.28.0",
+    "fast-check": "^4.11.0",
     "prettier": "^3.5.3",
     "ts-node": "^10.9.2",
     "tsx": "^4.21.1",
     "typescript": "^5.9.2",
-    "vitest": "^4.1.10",
-    "vite": "^8.2.1"
+    "vite": "^8.2.1",
+    "vitest": "^4.1.10"
   },
   "dependencies": {
     "@azure/communication-email": "^1.1.0",
