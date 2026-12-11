@@ -16,7 +16,13 @@ const models = vi.hoisted(() => ({
   backofficeUser: { countDocuments: vi.fn(), aggregate: vi.fn(), updateMany: vi.fn() },
   securityState: { findById: vi.fn(), updateOne: vi.fn() },
   appUser: { countDocuments: vi.fn(), aggregate: vi.fn(), updateMany: vi.fn() },
-  jobRun: { findOne: vi.fn(), updateOne: vi.fn(), create: vi.fn() },
+  jobRun: {
+    find: vi.fn(),
+    findOne: vi.fn(),
+    findOneAndUpdate: vi.fn(),
+    updateOne: vi.fn(),
+    create: vi.fn(),
+  },
 }));
 
 vi.mock('../../src/models/BackOfficeUser', () => ({ default: models.backofficeUser }));
@@ -42,6 +48,7 @@ const SCRIPTS = {
   'migrate-app-user-prompt.ts': () => import('../../scripts/migrate-app-user-prompt'),
   'audit-monthly-reminder-deletions.ts': () =>
     import('../../scripts/audit-monthly-reminder-deletions'),
+  'report-reminder-runs.ts': () => import('../../scripts/report-reminder-runs'),
 };
 const MONGODB_URI = `mongodb://ops-user:${DB_PASSWORD}@db.internal:27017/cervitech?authSource=admin`;
 
@@ -53,6 +60,7 @@ const DATABASE_CLIENTS = [
   'scripts/migrate-app-user-prompt.ts',
   'scripts/grant-premium.ts',
   'scripts/audit-monthly-reminder-deletions.ts',
+  'scripts/report-reminder-runs.ts',
 ];
 
 function typescriptFiles(dir: string): string[] {
@@ -506,6 +514,112 @@ describe('operational scripts (test doubles, no database)', () => {
 
       expect(connectDatabase).not.toHaveBeenCalled();
       expect(models.jobRun.findOne).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+      expectNoSensitiveOutput(output());
+    });
+  });
+
+  describe('report-reminder-runs', () => {
+    // An early-start run: its startedAt precedes the default schedule's instant
+    // (14th 09:00 UTC) for 2026-08. Carries an attempt counter and all totals.
+    const EARLY_RUN = {
+      monthKey: '2026-08',
+      status: 'failed',
+      startedAt: new Date('2026-08-01T00:05:00Z'),
+      attempt: 2,
+      totalFound: 10,
+      sent: 8,
+      failed: 2,
+    };
+    // An on-time run: startedAt is exactly the scheduled instant, so not early.
+    // No attempt counter (defaults to 1) and no totals (printed as n/a).
+    const ON_TIME_RUN = {
+      monthKey: '2026-09',
+      status: 'completed',
+      startedAt: new Date('2026-09-14T09:00:00Z'),
+      completedAt: new Date('2026-09-14T09:10:00Z'),
+    };
+
+    /** JobRun.find(...).sort(...).lean() resolves to the given runs in order. */
+    function mockRuns(runs: Array<Record<string, unknown>>) {
+      models.jobRun.find.mockReturnValue({
+        sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(runs) }),
+      });
+    }
+
+    beforeEach(() => {
+      // Drop implementations left by the other JobRun-using suites.
+      models.jobRun.find.mockReset();
+      models.jobRun.findOne.mockReset();
+      mockRuns([EARLY_RUN, ON_TIME_RUN]);
+    });
+
+    it('connects to cervitechdb with automatic collection and index creation disabled', async () => {
+      await runScript('report-reminder-runs.ts');
+
+      expect(connectDatabase).toHaveBeenCalledOnce();
+      expect(connectDatabase).toHaveBeenCalledWith(MONGODB_URI, {
+        autoCreateCollectionsAndIndexes: false,
+      });
+      expect(output()).toContain('Target database: cervitechdb');
+      expect(models.jobRun.find).toHaveBeenCalledWith({ job: 'monthlyReminder' });
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('prints each month run status, attempt counter and totals', async () => {
+      await runScript('report-reminder-runs.ts');
+      const text = output();
+
+      expect(text).toContain('Recorded monthlyReminder runs: 2');
+      expect(text).toContain(
+        '2026-08: status failed, attempt 2, startedAt 2026-08-01T00:05:00.000Z, completedAt n/a'
+      );
+      expect(text).toContain('  Counters: totalFound=10, sent=8, failed=2');
+      // Missing attempt defaults to 1; missing totals render as n/a.
+      expect(text).toContain(
+        '2026-09: status completed, attempt 1, startedAt 2026-09-14T09:00:00.000Z, completedAt 2026-09-14T09:10:00.000Z'
+      );
+      expect(text).toContain('  Counters: totalFound=n/a, sent=n/a, failed=n/a');
+      expect(text).toMatch(
+        /Report complete: listed 2 monthlyReminder run\(s\) in cervitechdb\. Only read queries were issued/
+      );
+      expectNoSensitiveOutput(text);
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('flags early-start only for a run whose startedAt precedes its scheduled instant', async () => {
+      await runScript('report-reminder-runs.ts');
+      const text = output();
+
+      // 2026-08 started before the 14th 09:00 UTC instant → flagged.
+      expect(text).toContain(
+        '  Scheduled instant: 2026-08-14T09:00:00.000Z — early-start (startedAt precedes the scheduled instant)'
+      );
+      // 2026-09 started exactly at the instant → not flagged.
+      expect(text).toContain('  Scheduled instant: 2026-09-14T09:00:00.000Z');
+      expect(text).not.toContain(
+        '  Scheduled instant: 2026-09-14T09:00:00.000Z — early-start'
+      );
+      // Exactly one run is flagged.
+      expect(text.match(/early-start/g)?.length ?? 0).toBe(1);
+    });
+
+    it('issues only read queries', async () => {
+      await runScript('report-reminder-runs.ts');
+
+      expect(models.jobRun.updateOne).not.toHaveBeenCalled();
+      expect(models.jobRun.create).not.toHaveBeenCalled();
+      expect(models.jobRun.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('does not connect or echo the value when MONGODB_URI is not a MongoDB URI', async () => {
+      vi.stubEnv('MONGODB_URI', `https://ops-user:${DB_PASSWORD}@db.internal`);
+      vi.resetModules();
+      await SCRIPTS['report-reminder-runs.ts']();
+      await vi.waitFor(() => expect(process.exitCode).toBe(1));
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(models.jobRun.find).not.toHaveBeenCalled();
       expect(output()).toContain('No connection was attempted.');
       expectNoSensitiveOutput(output());
     });
