@@ -81,6 +81,7 @@ export class AuthService {
         pictureUrl: userData.pictureUrl || '',
         fcmToken: userData.fcmToken || '',
         lastLoginDateTime: new Date(),
+        lastSeenAt: new Date(),
         allowPushNotifications: true,
         hasPaid: false,
         isGoalOn: false,
@@ -263,6 +264,8 @@ export class AuthService {
     }
 
     user.lastLoginDateTime = new Date();
+    // Signing in is activity too; keeps the reminder's activity signal current.
+    user.lastSeenAt = user.lastLoginDateTime;
     user.mobileChannel = mobileChannel;
     // The user is back, so clear the dormancy-reminder cap — a future lapse
     // starts counting from zero rather than staying permanently suppressed.
