@@ -43,14 +43,6 @@ export class EmailUtils {
     return EmailUtils.client;
   }
 
-  private static getSender(): string {
-    const sender = process.env.SENDER_EMAIL?.trim();
-    if (!sender) {
-      throw new EmailConfigurationError("Email delivery is not configured: SENDER_EMAIL is not set.");
-    }
-    return sender;
-  }
-
   /**
    * Email settings that are unset, named only — never their values. An empty
    * array means email is configured. Used for a startup warning so an
@@ -63,6 +55,14 @@ export class EmailUtils {
     if (!env.ACS_CONNECTION_STRING?.trim()) missing.push('ACS_CONNECTION_STRING');
     if (!env.SENDER_EMAIL?.trim()) missing.push('SENDER_EMAIL');
     return missing;
+  }
+
+  private static getSender(): string {
+    const sender = process.env.SENDER_EMAIL?.trim();
+    if (!sender) {
+      throw new EmailConfigurationError("Email delivery is not configured: SENDER_EMAIL is not set.");
+    }
+    return sender;
   }
 
   private static async sendEmail(to: string, subject: string, html: string) {
