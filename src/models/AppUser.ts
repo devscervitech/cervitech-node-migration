@@ -7,10 +7,17 @@ export interface IAppUser extends IUser {
   fcmToken: string;
   username: string;
   lastLoginDateTime: Date;
+  /**
+   * Last time the user was seen using the app: stamped on authenticated
+   * requests (throttled), at signup and at login. The reminder job's activity
+   * signal — lastLoginDateTime only records the last password entry, and the
+   * app restores sessions from a stored token without re-logging in.
+   */
+  lastSeenAt?: Date;
   allowPushNotifications: boolean;
   /** Email-channel opt-out for re-engagement mail; toggled off by the unsubscribe link. */
   allowReminderEmails: boolean;
-  /** Consecutive monthly reminder emails sent while dormant; reset to 0 on login, capped by REMINDER_MAX_EMAILS. */
+  /** Consecutive monthly reminder emails sent while dormant; reset to 0 when the user is next active (lastSeenAt stamp or login), capped by REMINDER_MAX_EMAILS. */
   reminderEmailCount: number;
   hasPaid: boolean;
   isGoalOn: boolean;
@@ -38,6 +45,9 @@ const AppUserSchema: Schema = new Schema<IAppUser>({
   fcmToken: { type: String },
   username: { type: String, required: true, unique: true },
   lastLoginDateTime: { type: Date, default: Date.now },
+  // No default: a missing value means "no activity evidence", which the reminder
+  // job treats as not-inactive (never emailed blind). Backfill fills it.
+  lastSeenAt: { type: Date },
   allowPushNotifications: { type: Boolean, default: true },
   allowReminderEmails: { type: Boolean, default: true },
   reminderEmailCount: { type: Number, default: 0 },

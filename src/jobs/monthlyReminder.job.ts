@@ -29,8 +29,9 @@ function attemptLimit(): number {
 }
 
 // A permanently dormant address is mailed at most this many times before the
-// job gives up on it; the count resets to 0 when the user next logs in
-// (auth.service.ts), so a returning user starts fresh.
+// job gives up on it; the count resets to 0 when the user is next active
+// (activity.service.ts on authenticated requests, and login), so a returning
+// user starts fresh.
 export const DEFAULT_MAX_EMAILS = 6;
 
 function maxReminderEmails(): number {
@@ -121,12 +122,17 @@ async function executeReminderRun(now: Date, run: IJobRun): Promise<ReminderRunR
     allowReminderEmails: { $ne: false },
     // Cap repeats so a permanently dormant address is not mailed forever.
     // `$not: { $gte }` also matches documents with no counter yet (legacy and
-    // never-reminded users); the counter resets to 0 on login.
+    // never-reminded users); the counter resets to 0 when the user is seen again.
     reminderEmailCount: { $not: { $gte: maxReminderEmails() } },
-    $or: [
-      { lastLoginDateTime: { $lt: cutoff } },
-      { lastLoginDateTime: { $exists: false } },
-    ],
+    // Inactivity is measured by lastSeenAt (stamped on authenticated requests,
+    // signup and login), not lastLoginDateTime: the app restores sessions from a
+    // stored token and never re-logs in, so the login stamp marks daily users as
+    // dormant after 30 days. `$lt` deliberately excludes a missing lastSeenAt —
+    // no activity evidence means we do not email blind. The old
+    // `lastLoginDateTime: { $exists: false }` arm (legacy .NET accounts) is gone
+    // for the same reason; scripts/backfill-app-user-last-seen.ts gives existing
+    // accounts a lastSeenAt from their real activity.
+    lastSeenAt: { $lt: cutoff },
   });
 
   logger.info(`Found ${inactiveUsers.length} inactive users.`);

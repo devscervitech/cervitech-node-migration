@@ -47,6 +47,8 @@ export type AuthenticatedAccount =
       userId: string;
       username?: string;
       email?: string;
+      /** Raw stored lastSeenAt, so authenticateJWT can throttle the activity stamp without another query. */
+      lastSeenAt?: Date;
     }
   | {
       role: "BACKOFFICE_USER";
@@ -182,7 +184,7 @@ static async verifyUserTokenWithAccount(
   }
     if (payload.role === "APP_USER") {
       const user = await AppUser.findById(payload.userId)
-        .select("username email deleted")
+        .select("username email deleted lastSeenAt")
         .lean<Record<string, unknown>>();
 
       if (!user) throw new InvalidTokenError("User not found");
@@ -196,6 +198,7 @@ static async verifyUserTokenWithAccount(
           userId: String(user._id),
           username: asOptionalString(user.username),
           email: asOptionalString(user.email),
+          lastSeenAt: user.lastSeenAt instanceof Date ? user.lastSeenAt : undefined,
         },
       };
     }

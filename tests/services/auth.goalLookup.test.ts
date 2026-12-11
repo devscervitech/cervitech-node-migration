@@ -69,4 +69,34 @@ describe('login goal target', () => {
     });
     expect(mocks.getLatestGoal).toHaveBeenCalledWith('user-1');
   });
+
+  // EMAIL-02: login is activity too, so it stamps lastSeenAt (the reminder's
+  // activity signal) alongside lastLoginDateTime, and clears the dormancy cap.
+  it('stamps lastSeenAt with the login time and resets reminderEmailCount', async () => {
+    const user: Record<string, any> = {
+      _id: 'user-1',
+      email: 'user@example.test',
+      username: 'user1',
+      password: 'hashed-password',
+      deleted: false,
+      reminderEmailCount: 4,
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    mocks.loginValidation.mockReturnValue({
+      valid: true,
+      value: { emailOrUsername: 'user@example.test', password: 'password', mobileChannel: 1 },
+    });
+    mocks.appUserFindOne.mockResolvedValue(user);
+    mocks.verifyPasswordInput.mockResolvedValue({ isValid: true, needsRehash: false });
+    mocks.generateToken.mockReturnValue('access-token');
+    mocks.getLatestGoal.mockResolvedValue(null);
+    mocks.toAppUserViewModel.mockReturnValue({ username: 'user1' });
+
+    await AuthService.authenticatev1({} as any);
+
+    expect(user.lastSeenAt).toBeInstanceOf(Date);
+    expect(user.lastSeenAt).toBe(user.lastLoginDateTime);
+    expect(user.reminderEmailCount).toBe(0);
+    expect(user.save).toHaveBeenCalledWith({ validateModifiedOnly: true });
+  });
 });
