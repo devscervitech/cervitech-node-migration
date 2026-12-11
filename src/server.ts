@@ -11,6 +11,7 @@ import { startSubscriptionSyncJob } from './jobs/subscriptionSync.job';
 import { startPushReminderJobs } from './jobs/pushReminders.job';
 import { startGoalCycleSummaryJob } from './jobs/goalCycleSummary.job';
 import { startPushReceiptsJob } from './jobs/pushReceipts.job';
+import { EmailUtils } from './utils/EmailService/emailutils';
 import AuthRateLimitBucket from './models/AuthRateLimitBucket';
 import OtpCode from './models/OtpCode';
 
@@ -75,6 +76,18 @@ export async function startServer(): Promise<http.Server> {
   const server = http.createServer(app);
   await listen(server, port);
   logger.info(`Server running on port ${port}`);
+
+  // Email config is deferred to first send (so the API still boots without it),
+  // which means a missing ACS_CONNECTION_STRING or SENDER_EMAIL otherwise stays
+  // invisible until a welcome / reset / reminder email silently fails. Surface
+  // it once, at boot. Non-fatal by design — email is not required to serve.
+  const missingEmailConfig = EmailUtils.missingConfiguration();
+  if (missingEmailConfig.length > 0) {
+    logger.warn(
+      `Email delivery is not configured: ${missingEmailConfig.join(', ')} unset. ` +
+        'Welcome, password-reset and reminder emails will fail until these are set.'
+    );
+  }
 
   startBackgroundJobs();
   return server;

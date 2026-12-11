@@ -108,3 +108,36 @@ describe('EmailUtils lazy ACS client', () => {
     await expect(EmailUtils.sendSignupEmail('a@example.com', 'a')).rejects.toThrow('ACS unavailable');
   });
 });
+
+describe('EmailUtils.missingConfiguration', () => {
+  it('names both settings when neither is set', async () => {
+    const { EmailUtils } = await loadEmailUtils();
+    expect(EmailUtils.missingConfiguration({})).toEqual(['ACS_CONNECTION_STRING', 'SENDER_EMAIL']);
+  });
+
+  it('treats a blank or whitespace value as unset', async () => {
+    const { EmailUtils } = await loadEmailUtils();
+    expect(EmailUtils.missingConfiguration({ ACS_CONNECTION_STRING: '   ', SENDER_EMAIL: '' })).toEqual([
+      'ACS_CONNECTION_STRING',
+      'SENDER_EMAIL',
+    ]);
+  });
+
+  it('names only the missing one', async () => {
+    const { EmailUtils } = await loadEmailUtils();
+    expect(EmailUtils.missingConfiguration({ ACS_CONNECTION_STRING: VALID })).toEqual(['SENDER_EMAIL']);
+    expect(EmailUtils.missingConfiguration({ SENDER_EMAIL: 'noreply@example.com' })).toEqual([
+      'ACS_CONNECTION_STRING',
+    ]);
+  });
+
+  it('returns an empty array when both are set, and never exposes the values', async () => {
+    const { EmailUtils } = await loadEmailUtils();
+    const missing = EmailUtils.missingConfiguration({
+      ACS_CONNECTION_STRING: VALID,
+      SENDER_EMAIL: 'noreply@example.com',
+    });
+    expect(missing).toEqual([]);
+    expect(missing.join(',')).not.toContain('accesskey');
+  });
+});
