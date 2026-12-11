@@ -264,6 +264,9 @@ export class AuthService {
 
     user.lastLoginDateTime = new Date();
     user.mobileChannel = mobileChannel;
+    // The user is back, so clear the dormancy-reminder cap — a future lapse
+    // starts counting from zero rather than staying permanently suppressed.
+    user.reminderEmailCount = 0;
 
     // validateModifiedOnly, because a plain save() re-validates every path on
     // the document: one stale field written by an older version of the app is

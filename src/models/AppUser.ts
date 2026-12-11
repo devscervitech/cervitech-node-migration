@@ -8,6 +8,10 @@ export interface IAppUser extends IUser {
   username: string;
   lastLoginDateTime: Date;
   allowPushNotifications: boolean;
+  /** Email-channel opt-out for re-engagement mail; toggled off by the unsubscribe link. */
+  allowReminderEmails: boolean;
+  /** Consecutive monthly reminder emails sent while dormant; reset to 0 on login, capped by REMINDER_MAX_EMAILS. */
+  reminderEmailCount: number;
   hasPaid: boolean;
   isGoalOn: boolean;
   responseRate: number;
@@ -35,6 +39,8 @@ const AppUserSchema: Schema = new Schema<IAppUser>({
   username: { type: String, required: true, unique: true },
   lastLoginDateTime: { type: Date, default: Date.now },
   allowPushNotifications: { type: Boolean, default: true },
+  allowReminderEmails: { type: Boolean, default: true },
+  reminderEmailCount: { type: Number, default: 0 },
   hasPaid: { type: Boolean, default: false },
   isGoalOn: { type: Boolean, default: false },
   responseRate: { type: Number, default: 0 },

@@ -4,6 +4,7 @@ import AppUser from '../models/AppUser';
 import JobRun, { IJobRun } from '../models/JobRun';
 import ReminderRecipientLog from '../models/ReminderRecipientLog';
 import { EmailUtils } from '../utils/EmailService/emailutils';
+import { TokenUtil } from '../utils/token.util';
 import { resolveReminderSchedule, scheduledTimeHasPassed } from './monthlyReminder.schedule';
 import {
   shouldAttemptRecipient,
@@ -25,6 +26,29 @@ export const DEFAULT_ATTEMPT_LIMIT = 3;
 function attemptLimit(): number {
   const n = Number(process.env.REMINDER_ATTEMPT_LIMIT);
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_ATTEMPT_LIMIT;
+}
+
+// A permanently dormant address is mailed at most this many times before the
+// job gives up on it; the count resets to 0 when the user next logs in
+// (auth.service.ts), so a returning user starts fresh.
+export const DEFAULT_MAX_EMAILS = 6;
+
+function maxReminderEmails(): number {
+  const n = Number(process.env.REMINDER_MAX_EMAILS);
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_MAX_EMAILS;
+}
+
+/**
+ * Per-recipient one-click unsubscribe URL for the reminder email, or `undefined`
+ * when `BACKEND_URL` is not configured (the template then falls back to a static
+ * link and no `List-Unsubscribe` header is sent). The token is durable so the
+ * link keeps working in mail opened long after it was sent.
+ */
+function reminderUnsubscribeUrl(userId: unknown, email: string): string | undefined {
+  const base = process.env.BACKEND_URL?.trim();
+  if (!base) return undefined;
+  const token = TokenUtil.generateUnsubscribeToken(String(userId), email);
+  return `${base.replace(/\/+$/, '')}/api/v1/users/unsubscribe/${token}`;
 }
 
 export type ReminderRunResult = {
@@ -90,6 +114,15 @@ async function executeReminderRun(now: Date, run: IJobRun): Promise<ReminderRunR
     // this they match the inactivity filter every month. `$ne: true` keeps legacy
     // documents with no `deleted` field. Same convention as pushReminders.job.ts.
     deleted: { $ne: true },
+    // Consent: honour the in-app notifications toggle (the privacy policy's
+    // "turn off notifications" control) and the email unsubscribe opt-out. Both
+    // use `$ne: false` so legacy documents without the field are still mailed.
+    allowPushNotifications: { $ne: false },
+    allowReminderEmails: { $ne: false },
+    // Cap repeats so a permanently dormant address is not mailed forever.
+    // `$not: { $gte }` also matches documents with no counter yet (legacy and
+    // never-reminded users); the counter resets to 0 on login.
+    reminderEmailCount: { $not: { $gte: maxReminderEmails() } },
     $or: [
       { lastLoginDateTime: { $lt: cutoff } },
       { lastLoginDateTime: { $exists: false } },
@@ -157,11 +190,17 @@ async function executeReminderRun(now: Date, run: IJobRun): Promise<ReminderRunR
     }
 
     try {
-      await EmailUtils.sendReminderEmail(user.email, user.username);
+      await EmailUtils.sendReminderEmail(
+        user.email,
+        user.username,
+        reminderUnsubscribeUrl(user._id, user.email)
+      );
       await ReminderRecipientLog.updateOne(
         { _id: claimId },
         { $set: { status: 'sent', sentAt: new Date() } }
       );
+      // Count this send toward the dormancy cap; reset to 0 when the user logs in.
+      await AppUser.updateOne({ _id: user._id }, { $inc: { reminderEmailCount: 1 } });
       logger.info(`Reminder sent to ${user.email} (${user.username})`);
     } catch (err: any) {
       // Record the failure (provider message only, bounded) and keep going so one
