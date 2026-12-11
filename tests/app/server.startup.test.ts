@@ -222,6 +222,46 @@ describe('startServer', () => {
       await new Promise<void>((resolve) => blocker.close(() => resolve()));
     }
   });
+
+  // EMAIL-02: email config is deferred to first send so the API still boots
+  // without it; a boot-time warning makes an unconfigured mailer visible before
+  // the first signup, rather than only when a welcome email silently fails.
+  it('warns at startup when ACS_CONNECTION_STRING or SENDER_EMAIL is unset, without failing to boot', async () => {
+    vi.stubEnv('ACS_CONNECTION_STRING', undefined);
+    vi.stubEnv('SENDER_EMAIL', undefined);
+    vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
+    const warn = vi.spyOn(logger, 'warn');
+
+    const server = await startServer();
+    try {
+      expect(server.listening).toBe(true); // boot is not blocked by email config
+      const emailWarning = warn.mock.calls.find(([msg]) =>
+        String(msg).includes('Email delivery is not configured')
+      );
+      expect(emailWarning, 'expected a startup email-config warning').toBeDefined();
+      expect(String(emailWarning![0])).toContain('ACS_CONNECTION_STRING');
+      expect(String(emailWarning![0])).toContain('SENDER_EMAIL');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('does not warn about email config when both settings are present', async () => {
+    vi.stubEnv('ACS_CONNECTION_STRING', 'endpoint=https://example.invalid/;accesskey=dGVzdA==');
+    vi.stubEnv('SENDER_EMAIL', 'noreply@example.com');
+    vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
+    const warn = vi.spyOn(logger, 'warn');
+
+    const server = await startServer();
+    try {
+      const emailWarning = warn.mock.calls.find(([msg]) =>
+        String(msg).includes('Email delivery is not configured')
+      );
+      expect(emailWarning).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
 
 describe('handleStartupFailure', () => {

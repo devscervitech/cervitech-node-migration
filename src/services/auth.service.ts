@@ -97,11 +97,19 @@ export class AuthService {
       const userObj = createdUser.toObject();
       delete userObj.password;
 
-      let mailResp;
       try {
-        mailResp = await EmailUtils.sendSignupEmail(email, userData.username);
+        await EmailUtils.sendSignupEmail(email, userData.username);
       } catch (error) {
-        logger.warn('Signup email failed', { email, mailResp });
+        // Log the actual cause (EmailConfigurationError, an ACS rejection, a bad
+        // sender domain). The previous code logged `mailResp`, which is always
+        // undefined in this branch because the throwing assignment never
+        // completed — so every welcome-email failure produced the same empty
+        // warning. The send staying non-fatal to signup is intentional.
+        logger.warn('Signup email failed', {
+          email,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
       }
 
       return {

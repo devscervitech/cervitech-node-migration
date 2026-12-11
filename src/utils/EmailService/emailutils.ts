@@ -51,6 +51,20 @@ export class EmailUtils {
     return sender;
   }
 
+  /**
+   * Email settings that are unset, named only — never their values. An empty
+   * array means email is configured. Used for a startup warning so an
+   * unconfigured mailer is visible at boot, instead of only surfacing when the
+   * first welcome / reset / reminder email fails. Reads env without building a
+   * client, so it never throws.
+   */
+  static missingConfiguration(env: NodeJS.ProcessEnv = process.env): string[] {
+    const missing: string[] = [];
+    if (!env.ACS_CONNECTION_STRING?.trim()) missing.push('ACS_CONNECTION_STRING');
+    if (!env.SENDER_EMAIL?.trim()) missing.push('SENDER_EMAIL');
+    return missing;
+  }
+
   private static async sendEmail(to: string, subject: string, html: string) {
     try {
       const message = {
