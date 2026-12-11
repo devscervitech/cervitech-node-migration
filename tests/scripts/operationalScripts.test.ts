@@ -15,8 +15,16 @@ vi.mock('../../src/config/database', async (importOriginal) => ({
 const models = vi.hoisted(() => ({
   backofficeUser: { countDocuments: vi.fn(), aggregate: vi.fn(), updateMany: vi.fn() },
   securityState: { findById: vi.fn(), updateOne: vi.fn() },
-  appUser: { countDocuments: vi.fn(), aggregate: vi.fn(), updateMany: vi.fn() },
-  jobRun: { findOne: vi.fn(), updateOne: vi.fn(), create: vi.fn() },
+  appUser: { countDocuments: vi.fn(), aggregate: vi.fn(), updateMany: vi.fn(), bulkWrite: vi.fn() },
+  neckAngleRecord: { aggregate: vi.fn() },
+  goal: { aggregate: vi.fn() },
+  jobRun: {
+    find: vi.fn(),
+    findOne: vi.fn(),
+    findOneAndUpdate: vi.fn(),
+    updateOne: vi.fn(),
+    create: vi.fn(),
+  },
 }));
 
 vi.mock('../../src/models/BackOfficeUser', () => ({ default: models.backofficeUser }));
@@ -26,6 +34,8 @@ vi.mock('../../src/models/BackofficeSecurityState', () => ({
 }));
 vi.mock('../../src/models/AppUser', () => ({ default: models.appUser }));
 vi.mock('../../src/models/JobRun', () => ({ default: models.jobRun }));
+vi.mock('../../src/models/NeckAngleRecord', () => ({ NeckAngleRecordModel: models.neckAngleRecord }));
+vi.mock('../../src/models/Goal', () => ({ Goal: models.goal }));
 
 const ROOT = path.resolve(__dirname, '../..');
 const DB_PASSWORD = 'fake-script-db-password';
@@ -42,6 +52,8 @@ const SCRIPTS = {
   'migrate-app-user-prompt.ts': () => import('../../scripts/migrate-app-user-prompt'),
   'audit-monthly-reminder-deletions.ts': () =>
     import('../../scripts/audit-monthly-reminder-deletions'),
+  'report-reminder-runs.ts': () => import('../../scripts/report-reminder-runs'),
+  'backfill-app-user-last-seen.ts': () => import('../../scripts/backfill-app-user-last-seen'),
 };
 const MONGODB_URI = `mongodb://ops-user:${DB_PASSWORD}@db.internal:27017/cervitech?authSource=admin`;
 
@@ -53,6 +65,8 @@ const DATABASE_CLIENTS = [
   'scripts/migrate-app-user-prompt.ts',
   'scripts/grant-premium.ts',
   'scripts/audit-monthly-reminder-deletions.ts',
+  'scripts/report-reminder-runs.ts',
+  'scripts/backfill-app-user-last-seen.ts',
 ];
 
 function typescriptFiles(dir: string): string[] {
@@ -506,6 +520,210 @@ describe('operational scripts (test doubles, no database)', () => {
 
       expect(connectDatabase).not.toHaveBeenCalled();
       expect(models.jobRun.findOne).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+      expectNoSensitiveOutput(output());
+    });
+  });
+
+  describe('report-reminder-runs', () => {
+    // An early-start run: its startedAt precedes the default schedule's instant
+    // (14th 09:00 UTC) for 2026-08. Carries an attempt counter and all totals.
+    const EARLY_RUN = {
+      monthKey: '2026-08',
+      status: 'failed',
+      startedAt: new Date('2026-08-01T00:05:00Z'),
+      attempt: 2,
+      totalFound: 10,
+      sent: 8,
+      failed: 2,
+    };
+    // An on-time run: startedAt is exactly the scheduled instant, so not early.
+    // No attempt counter (defaults to 1) and no totals (printed as n/a).
+    const ON_TIME_RUN = {
+      monthKey: '2026-09',
+      status: 'completed',
+      startedAt: new Date('2026-09-14T09:00:00Z'),
+      completedAt: new Date('2026-09-14T09:10:00Z'),
+    };
+
+    /** JobRun.find(...).sort(...).lean() resolves to the given runs in order. */
+    function mockRuns(runs: Array<Record<string, unknown>>) {
+      models.jobRun.find.mockReturnValue({
+        sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(runs) }),
+      });
+    }
+
+    beforeEach(() => {
+      // Drop implementations left by the other JobRun-using suites.
+      models.jobRun.find.mockReset();
+      models.jobRun.findOne.mockReset();
+      mockRuns([EARLY_RUN, ON_TIME_RUN]);
+    });
+
+    it('connects to cervitechdb with automatic collection and index creation disabled', async () => {
+      await runScript('report-reminder-runs.ts');
+
+      expect(connectDatabase).toHaveBeenCalledOnce();
+      expect(connectDatabase).toHaveBeenCalledWith(MONGODB_URI, {
+        autoCreateCollectionsAndIndexes: false,
+      });
+      expect(output()).toContain('Target database: cervitechdb');
+      expect(models.jobRun.find).toHaveBeenCalledWith({ job: 'monthlyReminder' });
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('prints each month run status, attempt counter and totals', async () => {
+      await runScript('report-reminder-runs.ts');
+      const text = output();
+
+      expect(text).toContain('Recorded monthlyReminder runs: 2');
+      expect(text).toContain(
+        '2026-08: status failed, attempt 2, startedAt 2026-08-01T00:05:00.000Z, completedAt n/a'
+      );
+      expect(text).toContain('  Counters: totalFound=10, sent=8, failed=2');
+      // Missing attempt defaults to 1; missing totals render as n/a.
+      expect(text).toContain(
+        '2026-09: status completed, attempt 1, startedAt 2026-09-14T09:00:00.000Z, completedAt 2026-09-14T09:10:00.000Z'
+      );
+      expect(text).toContain('  Counters: totalFound=n/a, sent=n/a, failed=n/a');
+      expect(text).toMatch(
+        /Report complete: listed 2 monthlyReminder run\(s\) in cervitechdb\. Only read queries were issued/
+      );
+      expectNoSensitiveOutput(text);
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('flags early-start only for a run whose startedAt precedes its scheduled instant', async () => {
+      await runScript('report-reminder-runs.ts');
+      const text = output();
+
+      // 2026-08 started before the 14th 09:00 UTC instant → flagged.
+      expect(text).toContain(
+        '  Scheduled instant: 2026-08-14T09:00:00.000Z — early-start (startedAt precedes the scheduled instant)'
+      );
+      // 2026-09 started exactly at the instant → not flagged.
+      expect(text).toContain('  Scheduled instant: 2026-09-14T09:00:00.000Z');
+      expect(text).not.toContain(
+        '  Scheduled instant: 2026-09-14T09:00:00.000Z — early-start'
+      );
+      // Exactly one run is flagged.
+      expect(text.match(/early-start/g)?.length ?? 0).toBe(1);
+    });
+
+    it('issues only read queries', async () => {
+      await runScript('report-reminder-runs.ts');
+
+      expect(models.jobRun.updateOne).not.toHaveBeenCalled();
+      expect(models.jobRun.create).not.toHaveBeenCalled();
+      expect(models.jobRun.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('does not connect or echo the value when MONGODB_URI is not a MongoDB URI', async () => {
+      vi.stubEnv('MONGODB_URI', `https://ops-user:${DB_PASSWORD}@db.internal`);
+      vi.resetModules();
+      await SCRIPTS['report-reminder-runs.ts']();
+      await vi.waitFor(() => expect(process.exitCode).toBe(1));
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(models.jobRun.find).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+      expectNoSensitiveOutput(output());
+    });
+  });
+
+  // EMAIL-02: backfill AppUser.lastSeenAt from real activity before the reminder
+  // starts measuring inactivity by it.
+  describe('backfill-app-user-last-seen', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const ago = (days: number) => new Date(Date.now() - days * DAY);
+
+    beforeEach(() => {
+      models.appUser.aggregate.mockReset();
+      models.appUser.bulkWrite.mockReset();
+      models.neckAngleRecord.aggregate.mockReset();
+      models.goal.aggregate.mockReset();
+
+      models.appUser.aggregate.mockResolvedValue([
+        // Daily user: login 200 days stale, but a neck-angle reading yesterday.
+        { _id: 'u-daily', lastLoginDateTime: ago(200), dateRegistered: ago(300) },
+        // Genuinely dormant: nothing newer than a 100-day-old login.
+        { _id: 'u-dormant', lastLoginDateTime: ago(100), dateRegistered: ago(400) },
+        // Legacy .NET account with no evidence of any kind.
+        { _id: 'u-legacy' },
+        // Already current: live traffic stamped it after the newest evidence.
+        { _id: 'u-current', lastLoginDateTime: ago(50), lastSeenAt: ago(1) },
+        // Only evidence is a goal set 2 days ago, plus the legacy embedded readings array.
+        { _id: 'u-goal', embeddedLast: ago(90) },
+      ]);
+      models.neckAngleRecord.aggregate.mockResolvedValue([{ _id: 'u-daily', last: ago(1) }]);
+      models.goal.aggregate.mockResolvedValue([{ _id: 'u-goal', last: ago(2) }]);
+      models.appUser.bulkWrite.mockResolvedValue({ matchedCount: 3, modifiedCount: 3 });
+    });
+
+    const updateFor = (id: string) => {
+      const ops = models.appUser.bulkWrite.mock.calls.flatMap(([batch]) => batch as any[]);
+      return ops.find((op) => op.updateOne.filter._id === id)?.updateOne.update;
+    };
+
+    it('dry run: inspection connection, accurate counts, no writes', async () => {
+      await runScript('backfill-app-user-last-seen.ts');
+      const text = output();
+
+      expect(connectDatabase).toHaveBeenCalledWith(MONGODB_URI, { autoCreateCollectionsAndIndexes: false });
+      expect(text).toContain('Target database: cervitechdb');
+      expect(text).toContain('Mode: DRY RUN');
+      expect(text).toContain('AppUser records total: 5');
+      expect(text).toContain('lastSeenAt to set or raise: 3'); // daily, dormant, goal
+      expect(text).toContain('lastSeenAt already current: 1'); // current
+      expect(text).toContain('No activity evidence (left unset; not emailed): 1'); // legacy
+      expect(text).toContain('Inactive 30+ days by activity after backfill: 1'); // dormant
+      // daily (stale login, fresh reading) and goal (no login, recent goal) are no longer mailed.
+      expect(text).toContain('Stale or missing login but active in the last 30 days (no longer emailed): 3');
+      expect(models.appUser.bulkWrite).not.toHaveBeenCalled();
+      expectNoSensitiveOutput(text);
+      expect(text).not.toMatch(/u-daily|u-dormant|u-legacy|u-current|u-goal/);
+    });
+
+    it('--apply writes $max lastSeenAt from the newest evidence, and nothing else', async () => {
+      await runScript('backfill-app-user-last-seen.ts', ['--apply']);
+
+      expect(connectDatabase).toHaveBeenCalledWith(MONGODB_URI, { autoCreateCollectionsAndIndexes: true });
+      expect(models.appUser.bulkWrite).toHaveBeenCalledOnce();
+      expect(models.appUser.bulkWrite.mock.calls[0][1]).toEqual({ ordered: false });
+
+      const daily = updateFor('u-daily');
+      expect(Object.keys(daily)).toEqual(['$max']);
+      expect(Object.keys(daily.$max)).toEqual(['lastSeenAt']);
+      // The reading (1 day ago), not the 200-day-old login.
+      expect(Date.now() - daily.$max.lastSeenAt.getTime()).toBeLessThan(2 * DAY);
+      // Goal set 2 days ago beats the 90-day-old embedded readings.
+      expect(Date.now() - updateFor('u-goal').$max.lastSeenAt.getTime()).toBeLessThan(3 * DAY);
+      // No write for the already-current or the evidence-free account.
+      expect(updateFor('u-current')).toBeUndefined();
+      expect(updateFor('u-legacy')).toBeUndefined();
+      expect(output()).toContain('Matched 3, modified 3.');
+      expect(models.appUser.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('reports nothing to do and writes nothing when every account is current', async () => {
+      models.appUser.aggregate.mockResolvedValue([{ _id: 'u-current', lastLoginDateTime: ago(50), lastSeenAt: ago(1) }]);
+      models.neckAngleRecord.aggregate.mockResolvedValue([]);
+      models.goal.aggregate.mockResolvedValue([]);
+
+      await runScript('backfill-app-user-last-seen.ts', ['--apply']);
+
+      expect(output()).toContain('Nothing to backfill.');
+      expect(models.appUser.bulkWrite).not.toHaveBeenCalled();
+    });
+
+    it('does not connect or echo the value when MONGODB_URI is not a MongoDB URI', async () => {
+      vi.stubEnv('MONGODB_URI', `https://ops-user:${DB_PASSWORD}@db.internal`);
+      vi.resetModules();
+      await SCRIPTS['backfill-app-user-last-seen.ts']();
+      await vi.waitFor(() => expect(process.exitCode).toBe(1));
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(models.appUser.aggregate).not.toHaveBeenCalled();
       expect(output()).toContain('No connection was attempted.');
       expectNoSensitiveOutput(output());
     });

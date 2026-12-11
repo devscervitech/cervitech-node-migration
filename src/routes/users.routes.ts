@@ -84,6 +84,67 @@ router.get('/', authenticateJWT, authorizeRole('BACKOFFICE_USER'), UserControlle
  */
 router.get('/response-rate', authenticateJWT, authorizeRole('BACKOFFICE_USER'), UserController.getResponseRate);
 
+/**
+ * @openapi
+ * /users/unsubscribe/{token}:
+ *   get:
+ *     tags: [User]
+ *     summary: Unsubscribe from reminder emails via a link (no sign-in)
+ *     description: >
+ *       Opt out of the monthly re-engagement ("We Miss You") email. The token
+ *       is a durable, signed value embedded in the email's unsubscribe link, so
+ *       no session is required. Idempotent. Returns an HTML confirmation page
+ *       for a browser click; see the POST form for one-click (RFC 8058) clients.
+ *       Does not affect transactional email (password reset, account notices).
+ *     parameters:
+ *       - in: path
+ *         name: token
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Unsubscribed; HTML confirmation page
+ *         content:
+ *           text/html:
+ *             schema:
+ *               type: string
+ *       400:
+ *         description: Token missing, invalid, or expired
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *   post:
+ *     tags: [User]
+ *     summary: One-click unsubscribe from reminder emails (RFC 8058)
+ *     description: >
+ *       Target of the `List-Unsubscribe` / `List-Unsubscribe-Post` headers on
+ *       the reminder email. A mail provider POSTs here to opt the recipient out.
+ *       No sign-in; the path token is the credential. Idempotent.
+ *     parameters:
+ *       - in: path
+ *         name: token
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Unsubscribed
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiSuccessResponse'
+ *       400:
+ *         description: Token missing, invalid, or expired
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ */
+router.get('/unsubscribe/:token', UserController.unsubscribeReminderEmailsPage);
+router.post('/unsubscribe/:token', UserController.unsubscribeReminderEmailsOneClick);
+
 
 
 // ---------------------------------------------------------------------------

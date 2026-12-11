@@ -166,6 +166,60 @@ export class UserController {
   }
 
   // -------------------------
+  // Unsubscribe from reminder emails (no auth; token from an email link)
+  // -------------------------
+  //
+  // Two shapes for one action. The visible link in the email is a normal
+  // browser GET, so that returns a small HTML confirmation page. The
+  // `List-Unsubscribe` header advertises one-click (RFC 8058), so a mail
+  // provider POSTs the same URL; that returns JSON. Both set
+  // `allowReminderEmails = false` and are idempotent, and neither needs a
+  // session — like the deletion-request links, the token is the credential, so
+  // a bad token is a 400, not the middleware's 401.
+  private static unsubscribeConfirmationPage(): string {
+    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />` +
+      `<meta name="viewport" content="width=device-width, initial-scale=1" />` +
+      `<title>Unsubscribed — CerviTech</title></head>` +
+      `<body style="font-family:system-ui,sans-serif;max-width:480px;margin:64px auto;padding:0 20px;text-align:center;color:#020304">` +
+      `<h1 style="font-size:20px">You're unsubscribed</h1>` +
+      `<p style="font-size:15px;line-height:22px;color:#444">You will no longer receive the monthly "We Miss You" reminder emails from CerviTech. ` +
+      `This does not affect password-reset or other account emails. You can turn reminders back on anytime from the app.</p>` +
+      `</body></html>`;
+  }
+
+  static async unsubscribeReminderEmailsPage(req: Request, res: Response): Promise<void> {
+    const token = singleString(req.params.token) ?? singleString(req.query.token);
+    if (!token) {
+      sendError(res, 400, 'Token is required.');
+      return;
+    }
+
+    try {
+      await AppUserService.unsubscribeFromReminderEmails(token);
+      res.status(200).type('html').send(UserController.unsubscribeConfirmationPage());
+    } catch (error: any) {
+      logger.error('UnsubscribeReminderEmailsPage Error:', error);
+      sendError(res, 400, 'This unsubscribe link is invalid or has expired.');
+    }
+  }
+
+  static async unsubscribeReminderEmailsOneClick(req: Request, res: Response): Promise<void> {
+    const token = singleString(req.params.token) ?? singleString(req.query.token);
+    if (!token) {
+      sendError(res, 400, 'Token is required.');
+      return;
+    }
+
+    try {
+      await AppUserService.unsubscribeFromReminderEmails(token);
+      sendSuccess(res, undefined, 'You have been unsubscribed from reminder emails.', 200);
+    } catch (error: any) {
+      logger.error('UnsubscribeReminderEmailsOneClick Error:', error);
+      sendError(res, 400, 'This unsubscribe link is invalid or has expired.');
+    }
+  }
+
+  // -------------------------
   // Toggle push notification preference
   // -------------------------
   static async toggleAllowPushNotifications(

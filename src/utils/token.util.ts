@@ -26,7 +26,7 @@ export interface BaseTokenPayload {
   exp?: number;
 }
 
-export type GeneralTokenPurpose = "password_reset" | "account_deletion";
+export type GeneralTokenPurpose = "password_reset" | "account_deletion" | "email_unsubscribe";
 
 export type UserTokenRole = "APP_USER" | "BACKOFFICE_USER";
 
@@ -47,6 +47,8 @@ export type AuthenticatedAccount =
       userId: string;
       username?: string;
       email?: string;
+      /** Raw stored lastSeenAt, so authenticateJWT can throttle the activity stamp without another query. */
+      lastSeenAt?: Date;
     }
   | {
       role: "BACKOFFICE_USER";
@@ -95,14 +97,36 @@ export class TokenUtil {
   }
 
   // General-purpose Token (for password reset, account deletion, etc.)
-  static generateToken(identifier: string, purpose: GeneralTokenPurpose, email?: string, realm: "APP_USER" | "BACKOFFICE_USER" = "APP_USER"): string {
+  //
+  // `expiresIn` defaults to 30m, which suits the reset/deletion flows that act
+  // immediately. The email-unsubscribe link lives in a recurring email a user
+  // may open months later, so it is minted with a long lifetime (see
+  // generateUnsubscribeToken) — a short expiry there would leave an unsubscribe
+  // link that silently stops working.
+  static generateToken(
+    identifier: string,
+    purpose: GeneralTokenPurpose,
+    email?: string,
+    realm: "APP_USER" | "BACKOFFICE_USER" = "APP_USER",
+    expiresIn: string = "30m"
+  ): string {
   const payload: { userId: string; purpose: GeneralTokenPurpose; email?: string } = {
     userId: identifier,
     purpose,
   };
   if (email) payload.email = email;
-  return jwt.sign(payload, generalTokenSecret(), { expiresIn: "30m", audience: `${realm}:${purpose}` });
+  return jwt.sign(payload, generalTokenSecret(), { expiresIn, audience: `${realm}:${purpose}` } as jwt.SignOptions);
 }
+
+  /**
+   * Durable, signed token for the one-click email unsubscribe link. Long-lived
+   * (10 years) because it travels in mail a dormant user may open much later;
+   * it only toggles the email opt-out, so a long life is low risk, and it is
+   * signed so it cannot be forged to unsubscribe an arbitrary address.
+   */
+  static generateUnsubscribeToken(userId: string, email?: string): string {
+    return TokenUtil.generateToken(userId, "email_unsubscribe", email, "APP_USER", "3650d");
+  }
 
 static verifyToken(
   token: string,
@@ -160,7 +184,7 @@ static async verifyUserTokenWithAccount(
   }
     if (payload.role === "APP_USER") {
       const user = await AppUser.findById(payload.userId)
-        .select("username email deleted")
+        .select("username email deleted lastSeenAt")
         .lean<Record<string, unknown>>();
 
       if (!user) throw new InvalidTokenError("User not found");
@@ -174,6 +198,7 @@ static async verifyUserTokenWithAccount(
           userId: String(user._id),
           username: asOptionalString(user.username),
           email: asOptionalString(user.email),
+          lastSeenAt: user.lastSeenAt instanceof Date ? user.lastSeenAt : undefined,
         },
       };
     }
