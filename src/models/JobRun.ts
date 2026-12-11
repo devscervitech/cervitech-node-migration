@@ -13,6 +13,9 @@ export interface IJobRun extends Document {
   sent?: number;
   failed?: number;
   errorSummary?: string;
+  attempt?: number;
+  recipientTracking?: boolean;
+  heartbeatAt?: Date;
 }
 
 const JobRunSchema: Schema = new Schema<IJobRun>(
@@ -32,6 +35,16 @@ const JobRunSchema: Schema = new Schema<IJobRun>(
     sent: { type: Number },
     failed: { type: Number },
     errorSummary: { type: String },
+    // Retry counter: 1 on the first run of the month, incremented each time the
+    // month's record is reclaimed in place for a resume.
+    attempt: { type: Number, default: 1 },
+    // True only on records written by the fixed code that tracks per-recipient
+    // sends. Pre-fix records default to false so they are never auto-resumed.
+    recipientTracking: { type: Boolean, default: false },
+    // Liveness marker refreshed while the recipient loop runs. Abandonment is
+    // judged from this (falling back to startedAt on pre-fix records), so a long
+    // but healthy batch is never mistaken for a dead one and taken over mid-run.
+    heartbeatAt: { type: Date },
   },
   { timestamps: true }
 );

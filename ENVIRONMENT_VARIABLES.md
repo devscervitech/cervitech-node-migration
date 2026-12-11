@@ -223,6 +223,7 @@ Used for logging and UI indication of environment status.
 | `OTP_DEBUG` | Legacy; not read by any code. Password-reset codes are never returned in API responses or written to logs | - |
 | `REMINDER_JOB_ENABLED` | `false` disables the monthly re-engagement email job and its boot catch-up | enabled |
 | `REMINDER_CRON_SCHEDULE` | Cron schedule (UTC) for the monthly re-engagement email | `0 9 14 * *` |
+| `REMINDER_ATTEMPT_LIMIT` | Per-recipient retry ceiling for a month's reminder: a send that failed is retried on a resumed run until it has been attempted this many times | `3` |
 
 **Files:**
 - `src/utils/applicationConstants.ts`
