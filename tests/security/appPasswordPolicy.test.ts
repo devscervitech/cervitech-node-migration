@@ -67,6 +67,8 @@ describe('app-user password policy and username lookup', () => {
         firstName: 'Ada',
         lastName: 'Lovelace',
         password: 'password-hash',
+        // EMAIL-02: a new account starts with an activity stamp.
+        lastSeenAt: expect.any(Date),
       })
     );
   });

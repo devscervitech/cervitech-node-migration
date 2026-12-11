@@ -195,6 +195,34 @@ export class AppUserService {
     }
   }
 
+  /**
+   * Honour an email-unsubscribe link by setting `allowReminderEmails = false`
+   * for the user the (signed, durable) token identifies. Verifying the token
+   * needs no session, so the unsubscribe link works straight from an email.
+   * Idempotent: unsubscribing an already-unsubscribed or unknown user is a
+   * no-op success, so a client (or a provider's one-click POST) can retry
+   * safely and we never reveal whether an address exists.
+   */
+  static async unsubscribeFromReminderEmails(token: string): Promise<boolean> {
+    if (!token || token.trim() === '') {
+      throw new CustomException('Unsubscribe token is required.');
+    }
+
+    let userId: string;
+    try {
+      ({ userId } = TokenUtil.verifyToken(token, 'email_unsubscribe'));
+    } catch {
+      throw new CustomException('This unsubscribe link is invalid or has expired.');
+    }
+
+    // updateOne, not save(): a plain save re-validates the whole document and a
+    // dormant account may hold a stale field (see the login path's
+    // validateModifiedOnly note). A one-field $set avoids that, and writing the
+    // same value twice is harmless.
+    await AppUser.updateOne({ _id: userId }, { $set: { allowReminderEmails: false } });
+    return true;
+  }
+
   static async postResponseRateAsync(userId: string): Promise<boolean> {
     try {
       const responseRate = await ResponseRate.findOneAndUpdate(

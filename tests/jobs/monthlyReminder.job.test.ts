@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fc from 'fast-check';
 import sift, { type Query } from 'sift';
 
@@ -96,6 +96,7 @@ const rlCountDocuments = vi.fn();
 const rlExists = vi.fn();
 
 const appUserFind = vi.fn();
+const appUserUpdateOne = vi.fn();
 const sendReminderEmail = vi.fn();
 
 function wireStores(): void {
@@ -147,7 +148,10 @@ vi.mock('../../src/models/ReminderRecipientLog', () => ({
 }));
 
 vi.mock('../../src/models/AppUser', () => ({
-  default: { find: (...args: unknown[]) => appUserFind(...args) },
+  default: {
+    find: (...args: unknown[]) => appUserFind(...args),
+    updateOne: (...args: unknown[]) => appUserUpdateOne(...args),
+  },
 }));
 
 vi.mock('../../src/utils/EmailService/emailutils', () => ({
@@ -169,6 +173,8 @@ const NOW = new Date('2026-08-14T09:00:00Z'); // the default schedule's instant,
 const DAY_MS = 24 * 60 * 60 * 1000;
 const INACTIVE_DAYS = 30;
 const cutoffFor = (now: Date) => new Date(now.getTime() - INACTIVE_DAYS * DAY_MS);
+/** A lastSeenAt well before NOW's cutoff: dormant by activity. */
+const STALE = new Date(cutoffFor(NOW).getTime() - 90 * DAY_MS);
 
 const inactiveUser = (email: string, username: string, id = email) => ({ _id: id, email, username });
 
@@ -181,6 +187,10 @@ const theRun = () => {
 beforeEach(() => {
   vi.clearAllMocks();
   resetStores();
+  // Default no-op so the reminderEmailCount $inc after each send never throws in
+  // tests that stub appUserFind directly; useUserStore replaces it with a store
+  // writer when per-user state matters.
+  appUserUpdateOne.mockResolvedValue({ matchedCount: 1 });
 });
 
 describe('monthKeyOf', () => {
@@ -203,17 +213,23 @@ describe('runMonthlyReminder — fresh month', () => {
     expect(jobRunCreate).toHaveBeenCalledWith(
       expect.objectContaining({ job: JOB, monthKey: MONTH, status: 'running', recipientTracking: true })
     );
-    // Recipient query still excludes soft-deleted accounts (PR #154 contract).
-    expect(appUserFind).toHaveBeenCalledWith({
-      email: { $exists: true, $ne: null },
-      deleted: { $ne: true },
-      $or: [
-        { lastLoginDateTime: { $lt: expect.any(Date) } },
-        { lastLoginDateTime: { $exists: false } },
-      ],
-    });
+    // Recipient query excludes soft-deleted accounts (PR #154) and honours the
+    // consent clauses (EMAIL-03): notifications toggle and email opt-out.
+    expect(appUserFind).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: { $exists: true, $ne: null },
+        deleted: { $ne: true },
+        allowPushNotifications: { $ne: false },
+        allowReminderEmails: { $ne: false },
+        // EMAIL-02: inactivity by activity (lastSeenAt), not last password entry.
+        lastSeenAt: { $lt: expect.any(Date) },
+      })
+    );
+    // The legacy `lastLoginDateTime` / `$exists: false` arms are gone.
+    expect(appUserFind.mock.calls[0][0]).not.toHaveProperty('$or');
+    expect(appUserFind.mock.calls[0][0]).not.toHaveProperty('lastLoginDateTime');
     expect(sendReminderEmail).toHaveBeenCalledTimes(2);
-    expect(sendReminderEmail.mock.calls).toEqual(
+    expect(sendReminderEmail.mock.calls.map((c) => [c[0], c[1]])).toEqual(
       expect.arrayContaining([
         ['a@x.com', 'alice'],
         ['b@x.com', 'bob'],
@@ -278,6 +294,7 @@ describe('soft-deleted accounts (PR #154 contract)', () => {
         email: 'gone@x.com',
         username: 'gone',
         lastLoginDateTime: new Date(cutoffFor(NOW).getTime() - 180 * DAY_MS),
+        lastSeenAt: new Date(cutoffFor(NOW).getTime() - 180 * DAY_MS),
         deleted: true,
       },
     ]);
@@ -302,14 +319,15 @@ describe('recipient selection preservation (PR #154 contract)', () => {
   // **Validates: deleted-users Requirement 3.1**
   it('sends exactly one reminder to each non-deleted inactive user with an email', async () => {
     useUserStore([
-      { _id: 'u-old', email: 'old@x.com', username: 'old', lastLoginDateTime: new Date(cutoffFor(NOW).getTime() - 90 * DAY_MS), deleted: false },
-      { _id: 'u-never', email: 'never@x.com', username: 'never' },
+      { _id: 'u-old', email: 'old@x.com', username: 'old', lastSeenAt: STALE, deleted: false },
+      // No deleted field (legacy doc), dormant by activity -> still mailed.
+      { _id: 'u-never', email: 'never@x.com', username: 'never', lastSeenAt: STALE },
     ]);
 
     const result = await runMonthlyReminder(NOW);
 
     expect(result).toEqual({ outcome: 'ran', totalFound: 2, sent: 2, failed: 0 });
-    expect(sendReminderEmail.mock.calls).toEqual(
+    expect(sendReminderEmail.mock.calls.map((c) => [c[0], c[1]])).toEqual(
       expect.arrayContaining([
         ['old@x.com', 'old'],
         ['never@x.com', 'never'],
@@ -319,12 +337,12 @@ describe('recipient selection preservation (PR #154 contract)', () => {
   });
 
   // **Validates: deleted-users Requirement 3.2**
-  it('skips users whose last login is at or after the cutoff', async () => {
+  it('skips users last seen at or after the cutoff', async () => {
     const cutoff = cutoffFor(NOW).getTime();
     useUserStore([
-      { _id: 'u-at', email: 'at@x.com', username: 'at', lastLoginDateTime: new Date(cutoff), deleted: false },
-      { _id: 'u-after', email: 'after@x.com', username: 'after', lastLoginDateTime: new Date(cutoff + 1) },
-      { _id: 'u-recent', email: 'recent@x.com', username: 'recent', lastLoginDateTime: new Date(NOW.getTime() - DAY_MS), deleted: false },
+      { _id: 'u-at', email: 'at@x.com', username: 'at', lastSeenAt: new Date(cutoff), deleted: false },
+      { _id: 'u-after', email: 'after@x.com', username: 'after', lastSeenAt: new Date(cutoff + 1) },
+      { _id: 'u-recent', email: 'recent@x.com', username: 'recent', lastSeenAt: new Date(NOW.getTime() - DAY_MS), deleted: false },
     ]);
 
     const result = await runMonthlyReminder(NOW);
@@ -337,8 +355,8 @@ describe('recipient selection preservation (PR #154 contract)', () => {
   // **Validates: deleted-users Requirement 3.3**
   it('skips inactive users with no email field or a null email', async () => {
     useUserStore([
-      { _id: 'u-noemail', username: 'noEmail', deleted: false },
-      { _id: 'u-null', email: null, username: 'nullEmail', lastLoginDateTime: new Date(cutoffFor(NOW).getTime() - 90 * DAY_MS) },
+      { _id: 'u-noemail', username: 'noEmail', deleted: false, lastSeenAt: STALE },
+      { _id: 'u-null', email: null, username: 'nullEmail', lastSeenAt: STALE },
     ]);
 
     const result = await runMonthlyReminder(NOW);
@@ -346,6 +364,152 @@ describe('recipient selection preservation (PR #154 contract)', () => {
     expect(result).toEqual({ outcome: 'ran', totalFound: 0, sent: 0, failed: 0 });
     expect(sendReminderEmail).not.toHaveBeenCalled();
     expectCompletedTotals(0, 0, 0);
+  });
+});
+
+describe('consent and repeat cap (EMAIL-03)', () => {
+  beforeEach(() => {
+    sendReminderEmail.mockResolvedValue({});
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  // Governing preference: honour the in-app notifications toggle (policy §7).
+  it('skips a user who turned notifications off (allowPushNotifications=false)', async () => {
+    useUserStore([
+      { _id: 'u-push', email: 'push@x.com', username: 'push', deleted: false, allowPushNotifications: false, lastSeenAt: STALE },
+      { _id: 'u-ok', email: 'ok@x.com', username: 'ok', lastSeenAt: STALE },
+    ]);
+
+    const result = await runMonthlyReminder(NOW);
+
+    expect(sendReminderEmail.mock.calls.map(([e]) => e)).toEqual(['ok@x.com']);
+    expect(result).toMatchObject({ outcome: 'ran', sent: 1 });
+  });
+
+  // Governing preference: honour the dedicated email unsubscribe opt-out.
+  it('skips a user who unsubscribed from reminder emails (allowReminderEmails=false)', async () => {
+    useUserStore([
+      { _id: 'u-unsub', email: 'unsub@x.com', username: 'unsub', allowReminderEmails: false, lastSeenAt: STALE },
+      { _id: 'u-ok', email: 'ok@x.com', username: 'ok', lastSeenAt: STALE },
+    ]);
+
+    await runMonthlyReminder(NOW);
+
+    expect(sendReminderEmail.mock.calls.map(([e]) => e)).toEqual(['ok@x.com']);
+  });
+
+  it('skips an address at the repeat cap and still mails those below it (and legacy docs)', async () => {
+    useUserStore([
+      { _id: 'u-capped', email: 'capped@x.com', username: 'capped', reminderEmailCount: 6, lastSeenAt: STALE },
+      { _id: 'u-under', email: 'under@x.com', username: 'under', reminderEmailCount: 5, lastSeenAt: STALE },
+      { _id: 'u-legacy', email: 'legacy@x.com', username: 'legacy', lastSeenAt: STALE }, // no counter field → mailed
+    ]);
+
+    await runMonthlyReminder(NOW);
+
+    expect(sendReminderEmail.mock.calls.map(([e]) => e).sort()).toEqual(['legacy@x.com', 'under@x.com']);
+  });
+
+  it('increments reminderEmailCount on a successful send', async () => {
+    const docs: UserDoc[] = [{ _id: 'u-under', email: 'under@x.com', username: 'under', reminderEmailCount: 5, lastSeenAt: STALE }];
+    useUserStore(docs);
+
+    await runMonthlyReminder(NOW);
+
+    expect(appUserUpdateOne).toHaveBeenCalledWith({ _id: 'u-under' }, { $inc: { reminderEmailCount: 1 } });
+    expect(docs[0].reminderEmailCount).toBe(6);
+  });
+
+  it('passes a per-user unsubscribe URL to the reminder email when BACKEND_URL is set', async () => {
+    vi.stubEnv('BACKEND_URL', 'https://api.cervitech.test');
+    useUserStore([{ _id: 'u-under', email: 'under@x.com', username: 'under', lastSeenAt: STALE }]);
+
+    await runMonthlyReminder(NOW);
+
+    const [to, username, url] = sendReminderEmail.mock.calls[0] as [string, string, string];
+    expect(to).toBe('under@x.com');
+    expect(username).toBe('under');
+    expect(url).toMatch(/^https:\/\/api\.cervitech\.test\/api\/v1\/users\/unsubscribe\/[\w.-]+$/);
+  });
+
+  it('sends without an unsubscribe URL when BACKEND_URL is not configured', async () => {
+    vi.stubEnv('BACKEND_URL', undefined);
+    useUserStore([{ _id: 'u-under', email: 'under@x.com', username: 'under', lastSeenAt: STALE }]);
+
+    await runMonthlyReminder(NOW);
+
+    const url = (sendReminderEmail.mock.calls[0] as unknown[])[2];
+    expect(url).toBeUndefined();
+  });
+});
+
+describe('activity signal: lastSeenAt, not last login (EMAIL-02)', () => {
+  beforeEach(() => {
+    sendReminderEmail.mockResolvedValue({});
+  });
+
+  // The ticket's required case: the app restores sessions from a stored token
+  // and never re-logs in, so a daily user's login goes stale while they are active.
+  it('does not email a user with recent activity but a stale login', async () => {
+    useUserStore([
+      {
+        _id: 'u-daily',
+        email: 'daily@x.com',
+        username: 'daily',
+        lastLoginDateTime: new Date(cutoffFor(NOW).getTime() - 200 * DAY_MS),
+        lastSeenAt: new Date(NOW.getTime() - DAY_MS),
+      },
+    ]);
+
+    const result = await runMonthlyReminder(NOW);
+
+    expect(sendReminderEmail).not.toHaveBeenCalled();
+    expect(result).toEqual({ outcome: 'ran', totalFound: 0, sent: 0, failed: 0 });
+  });
+
+  it('emails a user whose activity is stale, whatever their login says', async () => {
+    useUserStore([
+      {
+        _id: 'u-gone',
+        email: 'gone@x.com',
+        username: 'gone',
+        lastLoginDateTime: new Date(cutoffFor(NOW).getTime() - 200 * DAY_MS),
+        lastSeenAt: STALE,
+      },
+    ]);
+
+    await runMonthlyReminder(NOW);
+
+    expect(sendReminderEmail.mock.calls.map(([e]) => e)).toEqual(['gone@x.com']);
+  });
+
+  // Decision on the old `{ lastLoginDateTime: { $exists: false } }` arm: dropped.
+  // A legacy account with no activity evidence at all is not emailed blind;
+  // the backfill gives every account with any evidence a lastSeenAt.
+  it('does not email a legacy account with no lastSeenAt and no lastLoginDateTime', async () => {
+    useUserStore([{ _id: 'u-legacy', email: 'legacy@x.com', username: 'legacy' }]);
+
+    const result = await runMonthlyReminder(NOW);
+
+    expect(sendReminderEmail).not.toHaveBeenCalled();
+    expect(result.totalFound).toBe(0);
+  });
+
+  it('does not email an account that has a stale login but no lastSeenAt (not yet backfilled)', async () => {
+    useUserStore([
+      {
+        _id: 'u-unfilled',
+        email: 'unfilled@x.com',
+        username: 'unfilled',
+        lastLoginDateTime: new Date(cutoffFor(NOW).getTime() - 200 * DAY_MS),
+      },
+    ]);
+
+    await runMonthlyReminder(NOW);
+
+    expect(sendReminderEmail).not.toHaveBeenCalled();
   });
 });
 
@@ -372,7 +536,7 @@ describe('runMonthlyReminderCatchUp — schedule gate', () => {
 
     expect(result).toEqual({ outcome: 'ran', totalFound: 1, sent: 1, failed: 0 });
     expect(jobRunCreate).toHaveBeenCalled();
-    expect(sendReminderEmail).toHaveBeenCalledWith('a@x.com', 'alice');
+    expect(sendReminderEmail).toHaveBeenCalledWith('a@x.com', 'alice', undefined);
   });
 
   // **Validates: run-mechanics Requirement 3.1**
@@ -417,7 +581,7 @@ describe('runMonthlyReminderCatchUp — in-place reclaim (no second (job, monthK
     expect(result).toEqual({ outcome: 'ran', totalFound: 1, sent: 1, failed: 0 });
     expect(jobRunDocs).toHaveLength(1); // reclaimed in place — no duplicate insert
     expect(theRun()).toMatchObject({ status: 'completed', attempt: 2 });
-    expect(sendReminderEmail).toHaveBeenCalledWith('a@x.com', 'alice');
+    expect(sendReminderEmail).toHaveBeenCalledWith('a@x.com', 'alice', undefined);
   });
 
   // **Validates: run-mechanics Requirements 1.3, 1.4, 2.6** (a failed month can be retried)
@@ -549,17 +713,30 @@ type UserDoc = {
   email?: string | null;
   username: string;
   lastLoginDateTime?: Date;
+  lastSeenAt?: Date;
   deleted?: boolean;
+  allowPushNotifications?: boolean;
+  allowReminderEmails?: boolean;
+  reminderEmailCount?: number;
 };
 
 const useUserStore = (docs: readonly UserDoc[]) => {
+  const store = docs as UserDoc[];
   appUserFind.mockImplementation(async (filter: Query<UserDoc>) => {
     const matches = sift(filter);
-    return docs.filter((doc) => matches(doc));
+    return store.filter((doc) => matches(doc));
+  });
+  // Mirror AppUser.updateOne against the same in-memory docs so a reminderEmailCount
+  // $inc is observable (and the query's cap clause sees the updated value).
+  appUserUpdateOne.mockImplementation(async (filter: Query<UserDoc>, update: Doc) => {
+    const m = store.find(sift(filter));
+    if (m) applyUpdate(m as Doc, update);
+    return { matchedCount: m ? 1 : 0 };
   });
 };
 
-const lastLoginArb = (now: Date): fc.Arbitrary<Date | undefined> => {
+/** A timestamp around `now`'s cutoff, or `undefined` for an absent field. */
+const timestampArb = (now: Date): fc.Arbitrary<Date | undefined> => {
   const cutoff = cutoffFor(now).getTime();
   return fc.oneof(
     fc.constant(undefined),
@@ -576,7 +753,10 @@ const userDocsArb = (now: Date): fc.Arbitrary<UserDoc[]> =>
     .array(
       fc.record({
         email: fc.constantFrom('present', 'null', 'absent'),
-        lastLoginDateTime: lastLoginArb(now),
+        // Independent of each other: the app restores sessions without logging
+        // in, so a stale login with recent activity is the common real case.
+        lastLoginDateTime: timestampArb(now),
+        lastSeenAt: timestampArb(now),
         deleted: fc.constantFrom(true, false, undefined),
       }),
       { maxLength: 20 }
@@ -587,6 +767,7 @@ const userDocsArb = (now: Date): fc.Arbitrary<UserDoc[]> =>
         if (shape.email === 'present') doc.email = `user${i}@example.com`;
         if (shape.email === 'null') doc.email = null;
         if (shape.lastLoginDateTime !== undefined) doc.lastLoginDateTime = shape.lastLoginDateTime;
+        if (shape.lastSeenAt !== undefined) doc.lastSeenAt = shape.lastSeenAt;
         if (shape.deleted !== undefined) doc.deleted = shape.deleted;
         return doc;
       })
@@ -596,10 +777,15 @@ const reminderScenarioArb: fc.Arbitrary<{ now: Date; docs: UserDoc[] }> = fc
   .date({ min: new Date('2020-01-01T00:00:00Z'), max: new Date('2035-12-31T23:59:59Z'), noInvalidDate: true })
   .chain((now) => userDocsArb(now).map((docs) => ({ now, docs })));
 
+/**
+ * Reference selection: email present and non-null, AND last seen before the
+ * cutoff (a missing lastSeenAt is no activity evidence -> never emailed),
+ * AND not soft-deleted. lastLoginDateTime plays no part (EMAIL-02).
+ */
 const isReferenceRecipient = (doc: UserDoc, now: Date): boolean => {
   const hasEmail = doc.email !== undefined && doc.email !== null;
   const inactive =
-    doc.lastLoginDateTime === undefined || doc.lastLoginDateTime.getTime() < cutoffFor(now).getTime();
+    doc.lastSeenAt !== undefined && doc.lastSeenAt.getTime() < cutoffFor(now).getTime();
   return hasEmail && inactive && doc.deleted !== true;
 };
 
