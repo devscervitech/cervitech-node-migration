@@ -18,7 +18,13 @@ import {
   LogoutRequest,
   LogoutResponse,
 } from '../types/auth.types.js';
-import { TokenUtil } from '../utils/token.util.js';
+import {
+  TokenUtil,
+  TOKEN_VERSION_WRITE_GUARD,
+  passwordUpdateRevokingSessions,
+  sessionVersionForLogin,
+  tokenVersionSnapshotFilter,
+} from '../utils/token.util.js';
 import { MOBILE_CHANNEL } from '../enums/mobileChannel.js';
 import TokenBlacklist from '../models/TokenBlacklist.js';
 import AppUser from '../models/AppUser.js';
@@ -35,6 +41,11 @@ import { passwordPolicySchema } from '../validation/schemas/auth.schema.js';
 function formatValidationError(error: { details: Array<{ message: string }> }): string {
   return error.details.map(({ message }) => message.replace(/\"/g, '')).join('; ');
 }
+
+// The reset controller returns err.message to the client, so a refused or
+// failed password write must surface only this text: never a database error,
+// which can name the account and its stored fields.
+const PASSWORD_RESET_FAILED = 'Password reset failed. Please request a new reset code.';
 
 function escapeRegExpLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -163,7 +174,15 @@ export class AuthService {
     }
     const newPassHash = await HashUtil.hash(passwordValidation.value);
 
-    await AppUser.findByIdAndUpdate(userId, { password: newPassHash });
+    // SEC-29: the password and the session version change in one write, which
+    // revokes every existing session, this one included. The guard refuses the
+    // write when the stored version is malformed; that surfaces as the
+    // controller's generic 500.
+    const result = await AppUser.updateOne(
+      { _id: userId, ...TOKEN_VERSION_WRITE_GUARD },
+      passwordUpdateRevokingSessions(newPassHash)
+    );
+    if (result.matchedCount === 0) throw new Error('Password change was not applied');
 
     return { success: true, message: 'Password change Successful' };
   }
@@ -222,8 +241,23 @@ export class AuthService {
     if (passwordValidation.error) throw new Error(formatValidationError(passwordValidation.error));
 
     const hashed = await HashUtil.hash(passwordValidation.value);
-    const updated = await AppUser.findByIdAndUpdate(userId, { password: hashed });
-    if (!updated) throw new Error('User not found');
+
+    // SEC-29: one atomic write sets the password and revokes every existing
+    // session. Unmatched (unknown account, or a malformed stored version the
+    // guard refuses) and database failures all return the same generic error.
+    let matched = 0;
+    try {
+      const result = await AppUser.updateOne(
+        { _id: userId, ...TOKEN_VERSION_WRITE_GUARD },
+        passwordUpdateRevokingSessions(hashed)
+      );
+      matched = result.matchedCount;
+    } catch (error) {
+      logger.error('App password reset write failed', {
+        error: error instanceof Error ? error.name : 'Unknown error',
+      });
+    }
+    if (matched === 0) throw new Error(PASSWORD_RESET_FAILED);
 
     await revokeToken(token);
 
@@ -241,16 +275,22 @@ export class AuthService {
 
     const { emailOrUsername, password, mobileChannel } = validation.value;
 
-    const user = await AppUser.findOne({
+    // SEC-29: one raw read supplies both the password hash this login verifies
+    // and the session version it signs, so a reset that lands after this read
+    // leaves the login holding the old version and its token already revoked.
+    // The document is hydrated from that same snapshot for the login save.
+    const stored = await AppUser.findOne({
       $or: [{ email: emailOrUsername }, { username: emailOrUsername }],
-    });
+    }).lean<Record<string, unknown>>();
 
-    if (!user) {
+    if (!stored) {
       return {
         success: false,
         message: 'This account does not exist. Please check the email or username provided.',
       };
     }
+
+    const user = AppUser.hydrate(stored);
 
     if (user.deleted) {
       return {
@@ -259,18 +299,30 @@ export class AuthService {
       };
     }
 
+    const incorrectPassword = {
+      success: false,
+      message: 'An incorrect password provided. Please check password and try again.',
+    };
+
     const passwordCheck = await verifyPasswordInput(password, user.password, model.password);
-    if (!passwordCheck.isValid) {
-      return {
-        success: false,
-        message: 'An incorrect password provided. Please check password and try again.',
-      };
-    }
+    if (!passwordCheck.isValid) return incorrectPassword;
+
+    // Malformed stored version: no session is issued (controller's generic 500).
+    const tokenVersion = sessionVersionForLogin(stored.tokenVersion);
 
     if (passwordCheck.needsRehash) {
-      user.password = await HashUtil.hash(passwordCheck.normalizedPassword);
+      // Applies only while the verified hash and version are still stored. A
+      // reset or change since the read means the old password is no longer
+      // valid: refuse the login rather than restore the old credential.
+      const rehash = await AppUser.updateOne(
+        { _id: stored._id, password: stored.password, ...tokenVersionSnapshotFilter(stored.tokenVersion) },
+        { $set: { password: await HashUtil.hash(passwordCheck.normalizedPassword) } }
+      );
+      if (rehash.matchedCount === 0) return incorrectPassword;
     }
 
+    // The save below writes only the login fields set here; the password is
+    // never part of it, so a stale document cannot overwrite a reset.
     user.lastLoginDateTime = new Date();
     // Signing in is activity too; keeps the reminder's activity signal current.
     user.lastSeenAt = user.lastLoginDateTime;
@@ -289,7 +341,7 @@ export class AuthService {
     // validated; untouched ones are left to the migration.
     await user.save({ validateModifiedOnly: true });
 
-    const token = TokenUtil.generateAppUserToken(user);
+    const token = TokenUtil.generateAppUserToken(user, tokenVersion);
 
     let currentTargetedAverageNeckAngle = 0;
     const lastSetGoal = await getLatestGoal(String(user._id));

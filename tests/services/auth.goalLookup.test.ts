@@ -11,12 +11,17 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../src/utils/revokeToken.js', () => ({ revokeToken: vi.fn() }));
 vi.mock('../../src/utils/hash.js', () => ({ HashUtil: { hash: vi.fn() } }));
-vi.mock('../../src/utils/token.util.js', () => ({
+vi.mock('../../src/utils/token.util.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/utils/token.util')>()),
   TokenUtil: { generateAppUserToken: (...args: unknown[]) => mocks.generateToken(...args) },
 }));
 vi.mock('../../src/models/TokenBlacklist.js', () => ({ default: {} }));
+// Login reads one raw snapshot (findOne().lean()) and hydrates it (SEC-29).
 vi.mock('../../src/models/AppUser.js', () => ({
-  default: { findOne: (...args: unknown[]) => mocks.appUserFindOne(...args) },
+  default: {
+    findOne: (...args: unknown[]) => ({ lean: () => mocks.appUserFindOne(...args) }),
+    hydrate: (raw: unknown) => raw,
+  },
 }));
 vi.mock('../../src/services/otp.service.js', () => ({ OtpService: {} }));
 vi.mock('../../src/utils/EmailService/emailutils.js', () => ({ EmailUtils: {} }));

@@ -9,6 +9,8 @@ export interface IBackofficeUser extends IUser {
   username: string;
   accessLevel: BackofficeAccessLevel;
   readOnly: boolean;
+  /** SEC-29 session version; absent means 0. See parseTokenVersion in token.util. */
+  tokenVersion?: number;
 }
 
 const BackofficeUserSchema: Schema = new Schema<IBackofficeUser>({
@@ -22,6 +24,10 @@ const BackofficeUserSchema: Schema = new Schema<IBackofficeUser>({
   username: { type: String, required: true, unique: true },
   accessLevel: { type: String, enum: BACKOFFICE_ACCESS_LEVELS, required: true },
   readOnly: { type: Boolean, default: false },
+  // SEC-29: incremented atomically by every password reset/change to revoke
+  // existing sessions. No default, on purpose: a default could be written back
+  // by an unrelated save() and undo a concurrent increment. Absent means 0.
+  tokenVersion: { type: Number, min: 0 },
 });
 
 const BackofficeUser: mongoose.Model<IBackofficeUser> =
