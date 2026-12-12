@@ -6,7 +6,13 @@ import BackofficeSecurityState, {
 import type { IBackofficeUser } from "../models/BackOfficeUser";
 import type { backOfficeUserModel } from "../types/backOfficeUserModel.types";
 import { HashUtil } from "../utils/hash";
-import { TokenUtil } from "../utils/token.util";
+import {
+  TokenUtil,
+  TOKEN_VERSION_WRITE_GUARD,
+  passwordUpdateRevokingSessions,
+  sessionVersionForLogin,
+  tokenVersionSnapshotFilter,
+} from "../utils/token.util";
 import TokenBlacklist from "../models/TokenBlacklist";
 import { OtpService } from "./otp.service";
 import { logger } from "../utils/logger";
@@ -239,18 +245,36 @@ class BackofficeUserService {
 
   /**user login */
   static async loginService(username: string, password: string) {
-    const user = await BackofficeUser.findOne({ username }).select("+password");
-    if (!user?.password) throw new Error("Invalid username or password");
-
-    const passwordCheck = await verifyPasswordInput(password, user.password);
-    if (!passwordCheck.isValid) throw new Error("Invalid username or password");
-
-    if (passwordCheck.needsRehash) {
-      user.password = await HashUtil.hash(passwordCheck.normalizedPassword);
-      await user.save();
+    // SEC-29: one raw read supplies both the password hash this login verifies
+    // and the session version it signs, so a reset that lands after this read
+    // leaves the login holding the old version and its token already revoked.
+    const stored = await BackofficeUser.findOne({ username })
+      .select("+password")
+      .lean<Record<string, unknown>>();
+    const storedHash = stored?.password;
+    if (!stored || typeof storedHash !== "string" || !storedHash) {
+      throw new Error("Invalid username or password");
     }
 
-    const token = TokenUtil.generateBackofficeUserToken(user);
+    const passwordCheck = await verifyPasswordInput(password, storedHash);
+    if (!passwordCheck.isValid) throw new Error("Invalid username or password");
+
+    // Malformed stored version: no session is issued (controller's generic 401).
+    const tokenVersion = sessionVersionForLogin(stored.tokenVersion);
+
+    if (passwordCheck.needsRehash) {
+      // Applies only while the verified hash and version are still stored. A
+      // reset or change since the read means the old password is no longer
+      // valid: refuse the login rather than restore the old credential.
+      const rehash = await BackofficeUser.updateOne(
+        { _id: stored._id, password: storedHash, ...tokenVersionSnapshotFilter(stored.tokenVersion) },
+        { $set: { password: await HashUtil.hash(passwordCheck.normalizedPassword) } }
+      );
+      if (rehash.matchedCount === 0) throw new Error("Invalid username or password");
+    }
+
+    const user = BackofficeUser.hydrate(stored);
+    const token = TokenUtil.generateBackofficeUserToken(user, tokenVersion);
     return { user, token };
   }
 
@@ -281,8 +305,14 @@ class BackofficeUserService {
       return { status: "incorrect_current_password" };
     }
 
-    user.password = await HashUtil.hash(normalizedNewPassword);
-    await user.save();
+    // SEC-29: one atomic write sets the password and revokes every existing
+    // session, this one included. A refused write (malformed stored version)
+    // or a vanished account surfaces as the controller's generic 500.
+    const result = await BackofficeUser.updateOne(
+      { _id: user._id, ...TOKEN_VERSION_WRITE_GUARD },
+      passwordUpdateRevokingSessions(await HashUtil.hash(normalizedNewPassword))
+    );
+    if (result.matchedCount === 0) throw new Error("Password change was not applied");
 
     return { status: "changed" };
   }
@@ -335,11 +365,14 @@ class BackofficeUserService {
 
     const { userId } = TokenUtil.verifyToken(token, 'password_reset', 'BACKOFFICE_USER');
 
-    const user = await BackofficeUser.findById(userId).select("+password");
-    if (!user) throw new Error("Invalid or expired token");
-
-    user.password = await HashUtil.hash(normalizedPassword);
-    await user.save();
+    // SEC-29: one atomic write sets the password and revokes every existing
+    // session. An unknown account or a malformed stored version matches
+    // nothing; the controller maps every failure to its generic 400.
+    const result = await BackofficeUser.updateOne(
+      { _id: userId, ...TOKEN_VERSION_WRITE_GUARD },
+      passwordUpdateRevokingSessions(await HashUtil.hash(normalizedPassword))
+    );
+    if (result.matchedCount === 0) throw new Error("Invalid or expired token");
 
     await revokeToken(token);
 

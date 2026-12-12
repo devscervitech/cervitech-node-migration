@@ -53,6 +53,10 @@ router.post('/signup', signupRateLimit, AuthController.signup);
  *   put:
  *     tags: [Auth]
  *     summary: Change the authenticated user's password
+ *     description: >-
+ *       On success, every existing app-user session token for this account is
+ *       invalidated, including the one used for this request. Later requests
+ *       with those tokens receive 401; sign in again with the new password.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -180,7 +184,11 @@ router.post('/verify-reset-otp', resetVerifyRateLimit, AuthController.verifyRese
  *   post:
  *     tags: [Auth]
  *     summary: Reset a password using a reset token
- *     description: Requires a password_reset token scoped to APP_USER; tokens from other account types are rejected.
+ *     description: >-
+ *       Requires a password_reset token scoped to APP_USER; tokens from other
+ *       account types are rejected. On success, every existing app-user session
+ *       token for this account is invalidated (later requests with them receive
+ *       401), and the reset token cannot be used again.
  *     requestBody:
  *       required: true
  *       content:

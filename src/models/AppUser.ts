@@ -34,6 +34,8 @@ export interface IAppUser extends IUser {
   lastGoalProgressSentAt?: Date;
   lastCheckInReminderSentAt?: Date;
   lastBadPostureAlertSentAt?: Date;
+  /** SEC-29 session version; absent means 0. See parseTokenVersion in token.util. */
+  tokenVersion?: number;
 }
 
 const AppUserSchema: Schema = new Schema<IAppUser>({
@@ -72,6 +74,10 @@ const AppUserSchema: Schema = new Schema<IAppUser>({
   lastGoalProgressSentAt: { type: Date },
   lastCheckInReminderSentAt: { type: Date },
   lastBadPostureAlertSentAt: { type: Date },
+  // SEC-29: incremented atomically by every password reset/change to revoke
+  // existing sessions. No default, on purpose: a default could be written back
+  // by an unrelated save() and undo a concurrent increment. Absent means 0.
+  tokenVersion: { type: Number, min: 0 },
 }, { timestamps: true });
 
 const AppUser = mongoose.models.AppUser || mongoose.model<IAppUser>('AppUser', AppUserSchema);

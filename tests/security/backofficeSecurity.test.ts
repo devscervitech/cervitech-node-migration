@@ -20,6 +20,7 @@ import { NeckAngleService } from '../../src/services/appUserServices/neckAngle.s
 import { HashUtil } from '../../src/utils/hash';
 import { normalizePassword, verifyPasswordInput } from '../../src/utils/password.util';
 import { OtpService } from '../../src/services/otp.service';
+import { TOKEN_VERSION_WRITE_GUARD } from '../../src/utils/token.util';
 import BackofficeSecurityState, {
   ACTIVE_BACKOFFICE_ADMIN_STATE_ID,
 } from '../../src/models/BackofficeSecurityState';
@@ -249,20 +250,29 @@ describe('back-office password and account data security', () => {
     const query = { select: vi.fn().mockResolvedValue(user) };
     vi.spyOn(BackofficeUser, 'findById').mockReturnValue(query as any);
     vi.spyOn(HashUtil, 'compare').mockResolvedValue(false);
+    const update = vi.spyOn(BackofficeUser, 'updateOne');
 
     const result = await BackofficeUserService.changePassword('backoffice-id', 'wrong', 'StrongPass1!');
 
     expect(result).toEqual({ status: 'incorrect_current_password' });
     expect(HashUtil.compare).toHaveBeenCalledWith('wrong', '$2b$10$old');
     expect(user.save).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('changes the password only after the current password matches', async () => {
-    const user: any = { password: '$2b$10$old', save: vi.fn().mockResolvedValue(undefined) };
+    const user: any = {
+      _id: 'backoffice-id',
+      password: '$2b$10$old',
+      save: vi.fn().mockResolvedValue(undefined),
+    };
     const query = { select: vi.fn().mockResolvedValue(user) };
     vi.spyOn(BackofficeUser, 'findById').mockReturnValue(query as any);
     vi.spyOn(HashUtil, 'compare').mockResolvedValue(true);
     vi.spyOn(HashUtil, 'hash').mockResolvedValue('$2b$10$new');
+    const update = vi
+      .spyOn(BackofficeUser, 'updateOne')
+      .mockResolvedValue({ matchedCount: 1, modifiedCount: 1 } as any);
 
     const result = await BackofficeUserService.changePassword(
       'backoffice-id',
@@ -271,8 +281,12 @@ describe('back-office password and account data security', () => {
     );
 
     expect(result).toEqual({ status: 'changed' });
-    expect(user.password).toBe('$2b$10$new');
-    expect(user.save).toHaveBeenCalledOnce();
+    // SEC-29: one guarded atomic write instead of read-modify-save.
+    expect(update).toHaveBeenCalledWith(
+      { _id: 'backoffice-id', ...TOKEN_VERSION_WRITE_GUARD },
+      { $set: { password: '$2b$10$new' }, $inc: { tokenVersion: 1 } }
+    );
+    expect(user.save).not.toHaveBeenCalled();
   });
 
   it('hides password and reset fields from back-office read responses', async () => {
