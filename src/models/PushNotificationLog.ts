@@ -5,7 +5,8 @@ export type PushLogStatus = 'pending' | 'delivered' | 'failed';
 
 export interface IPushNotificationLog extends Document {
   token: string;
-  title: string;
+  /** Absent for data-only (headless) sends, which have no title; dataType identifies them. */
+  title?: string;
   dataType?: string;
   ticketId?: string;
   status: PushLogStatus;
@@ -16,7 +17,9 @@ export interface IPushNotificationLog extends Document {
 
 export const PushNotificationLogSchema = new Schema<IPushNotificationLog>({
   token: { type: String, required: true },
-  title: { type: String, required: true },
+  // Not required: a data-only wake request has no title, and a required title
+  // would make its audit write fail.
+  title: { type: String },
   dataType: { type: String },
   ticketId: { type: String },
   status: {

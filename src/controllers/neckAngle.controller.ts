@@ -8,10 +8,10 @@ import { logger } from '../utils/logger';
 import { AuthenticatedRequest } from '../middlewares/auth.middleware';
 import { NeckAngleModel } from '../models/NeckAngle';
 import { JobScheduler } from '../services/JobScheduler';
+import { neckAngleBatchSchema } from '../validation/schemas/neckAngle.schema';
 
 export class NeckAngleController {
   static async postBatchNeckAngleRecords(req: AuthenticatedRequest, res: Response): Promise<void> {
-    const model: NeckAngleModel = req.body;
     const userId = req.user?.userId;
 
     if (!userId || req.user?.role !== 'APP_USER') {
@@ -19,18 +19,23 @@ export class NeckAngleController {
       return;
     }
 
-    if (
-      !model ||
-      !Array.isArray(model.neckAngleRecords) ||
-      model.neckAngleRecords.length === 0
-    ) {
+    const validation = neckAngleBatchSchema.validate(req.body, { abortEarly: false });
+    if (validation.error) {
+      logger.warn('Neck-angle batch rejected: invalid request body.', {
+        userId,
+        error: validation.error.message,
+      });
       res.status(400).json({
         statusCode: 400,
         message: 'BadRequest',
         data: null,
+        error: validation.error.message,
       });
       return;
     }
+    // The validated value: angle and dateTimeRecorded are converted to a number
+    // and a Date; clientRecordId and context are passed through unchanged.
+    const model: NeckAngleModel = validation.value;
 
     try {
       const scopedModel: NeckAngleModel = {

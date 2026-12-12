@@ -13,8 +13,11 @@ const jobs = vi.hoisted(() => ({
   startPushReminderJobs: vi.fn(),
   startGoalCycleSummaryJob: vi.fn(),
   startPushReceiptsJob: vi.fn(),
+  startPostureWakeJob: vi.fn(),
   rateLimitInit: vi.fn(async () => undefined),
   otpCreateIndexes: vi.fn(async () => undefined),
+  neckAngleCreateIndexes: vi.fn(async () => undefined),
+  goalReportCreateIndexes: vi.fn(async () => undefined),
 }));
 
 vi.mock('../../src/jobs/monthlyReminder.job', () => ({
@@ -25,12 +28,23 @@ vi.mock('../../src/jobs/subscriptionSync.job', () => ({ startSubscriptionSyncJob
 vi.mock('../../src/jobs/pushReminders.job', () => ({ startPushReminderJobs: jobs.startPushReminderJobs }));
 vi.mock('../../src/jobs/goalCycleSummary.job', () => ({ startGoalCycleSummaryJob: jobs.startGoalCycleSummaryJob }));
 vi.mock('../../src/jobs/pushReceipts.job', () => ({ startPushReceiptsJob: jobs.startPushReceiptsJob }));
+vi.mock('../../src/jobs/postureWake.job', () => ({ startPostureWakeJob: jobs.startPostureWakeJob }));
 vi.mock('../../src/models/AuthRateLimitBucket', () => ({ default: { init: jobs.rateLimitInit } }));
 // Keep the real named exports (OtpService needs OTP_REALMS and
 // OTP_RESET_PURPOSE); only the model's index build is replaced.
 vi.mock('../../src/models/OtpCode', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/models/OtpCode')>()),
   default: { createIndexes: jobs.otpCreateIndexes },
+}));
+// Keep the real model module; only the neck-angle model's index build is replaced.
+vi.mock('../../src/models/NeckAngleRecord', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/models/NeckAngleRecord')>()),
+  NeckAngleRecordModel: { createIndexes: jobs.neckAngleCreateIndexes },
+}));
+// Keep the real model module; only the goal-report claim index build is replaced.
+vi.mock('../../src/models/GoalCycleCompletionReport', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/models/GoalCycleCompletionReport')>()),
+  GoalCycleCompletionReport: { createIndexes: jobs.goalReportCreateIndexes },
 }));
 
 import { handleStartupFailure, startServer } from '../../src/server';
@@ -43,6 +57,7 @@ const jobStarters = [
   jobs.startPushReminderJobs,
   jobs.startGoalCycleSummaryJob,
   jobs.startPushReceiptsJob,
+  jobs.startPostureWakeJob,
   jobs.runMonthlyReminderCatchUp,
 ];
 
@@ -125,7 +140,28 @@ describe('startServer', () => {
     expect(exit).toHaveBeenCalledWith(1);
   });
 
-  it('connects, builds the rate-limit and OTP indexes, then listens and starts jobs, in that order', async () => {
+  it('rejects without listening or starting jobs when the neck-angle idempotency index cannot be built', async () => {
+    vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
+    jobs.neckAngleCreateIndexes.mockRejectedValueOnce(new Error('neck-angle index build failed'));
+    const createServer = vi.spyOn(http, 'createServer');
+
+    await expect(startServer()).rejects.toThrow('neck-angle index build failed');
+    expect(jobs.otpCreateIndexes).toHaveBeenCalledTimes(1);
+    expect(createServer).not.toHaveBeenCalled();
+    for (const start of jobStarters) expect(start).not.toHaveBeenCalled();
+  });
+
+  it('rejects without listening or starting jobs when the goal-report claim index cannot be built', async () => {
+    vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
+    jobs.goalReportCreateIndexes.mockRejectedValueOnce(new Error('goal-report index build failed'));
+    const createServer = vi.spyOn(http, 'createServer');
+
+    await expect(startServer()).rejects.toThrow('goal-report index build failed');
+    expect(createServer).not.toHaveBeenCalled();
+    for (const start of jobStarters) expect(start).not.toHaveBeenCalled();
+  });
+
+  it('connects, builds the rate-limit, OTP, neck-angle and goal-report indexes, then listens and starts jobs, in that order', async () => {
     const connect = vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
     const createServer = vi.spyOn(http, 'createServer');
 
@@ -135,6 +171,8 @@ describe('startServer', () => {
         connect,
         jobs.rateLimitInit,
         jobs.otpCreateIndexes,
+        jobs.neckAngleCreateIndexes,
+        jobs.goalReportCreateIndexes,
         createServer,
         jobs.startMonthlyReminderJob,
       ].map((fn) => fn.mock.invocationCallOrder[0]);
@@ -142,6 +180,8 @@ describe('startServer', () => {
       expect(order.every((position) => typeof position === 'number')).toBe(true);
       expect([...order].sort((a, b) => a - b)).toEqual(order);
       expect(jobs.otpCreateIndexes).toHaveBeenCalledTimes(1);
+      expect(jobs.neckAngleCreateIndexes).toHaveBeenCalledTimes(1);
+      expect(jobs.goalReportCreateIndexes).toHaveBeenCalledTimes(1);
       expect(server.listening).toBe(true);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

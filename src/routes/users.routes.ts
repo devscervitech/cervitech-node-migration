@@ -494,6 +494,105 @@ router.put('/me/fcm-token', authenticateJWT, authorizeRole('APP_USER'), UserCont
 
 /**
  * @openapi
+ * /users/me/posture-monitoring:
+ *   get:
+ *     tags: [User]
+ *     summary: Get the authenticated user's posture-monitoring consent and time zone
+ *     description: >-
+ *       Returns the stored preferences so the app can restore its setting after
+ *       a reinstall or on another device. A user who never set them gets
+ *       postureMonitoringEnabled false and timezone null.
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Preferences retrieved
+ *         content:
+ *           application/json:
+ *             schema:
+ *               allOf:
+ *                 - $ref: '#/components/schemas/ApiSuccessResponse'
+ *                 - type: object
+ *                   properties:
+ *                     data:
+ *                       $ref: '#/components/schemas/PostureMonitoringPreferences'
+ *       401:
+ *         description: Not authenticated
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       403:
+ *         description: Authenticated app-user token required
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       404:
+ *         description: User not found or account deleted
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *   put:
+ *     tags: [User]
+ *     summary: Turn background posture monitoring on or off for the authenticated user
+ *     description: >-
+ *       While enabled, the backend sends a data-only wake request to the user's
+ *       device once an hour between 08:00 and 22:00 in the given time zone, so
+ *       the app can take a posture reading. Wake requests also require push
+ *       notifications to be allowed and a registered Expo push token. This is
+ *       separate consent from allowPushNotifications and is off by default.
+ *       Enabling requires an IANA time zone. Disabling needs no time zone and
+ *       stops wake requests from the next hourly run.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             $ref: '#/components/schemas/PostureMonitoringRequest'
+ *     responses:
+ *       200:
+ *         description: Preferences saved
+ *         content:
+ *           application/json:
+ *             schema:
+ *               allOf:
+ *                 - $ref: '#/components/schemas/ApiSuccessResponse'
+ *                 - type: object
+ *                   properties:
+ *                     data:
+ *                       $ref: '#/components/schemas/PostureMonitoringPreferences'
+ *       400:
+ *         description: enabled missing or not a boolean, timezone missing while enabling, or timezone not an IANA time zone
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Authenticated app-user token required
+ *       404:
+ *         description: User not found
+ */
+router.get(
+  '/me/posture-monitoring',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.getPostureMonitoring
+);
+router.put(
+  '/me/posture-monitoring',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.updatePostureMonitoring
+);
+
+/**
+ * @openapi
  * /users/me/deletion-requests:
  *   post:
  *     tags: [User]
