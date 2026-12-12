@@ -15,7 +15,14 @@ vi.mock('../../src/config/database', async (importOriginal) => ({
 const models = vi.hoisted(() => ({
   backofficeUser: { countDocuments: vi.fn(), aggregate: vi.fn(), updateMany: vi.fn() },
   securityState: { findById: vi.fn(), updateOne: vi.fn() },
-  appUser: { countDocuments: vi.fn(), aggregate: vi.fn(), updateMany: vi.fn(), bulkWrite: vi.fn() },
+  appUser: {
+    countDocuments: vi.fn(),
+    aggregate: vi.fn(),
+    updateMany: vi.fn(),
+    bulkWrite: vi.fn(),
+    // Driver collection used by the B17 identity migration.
+    collection: { find: vi.fn(), updateOne: vi.fn(), indexes: vi.fn() },
+  },
   neckAngleRecord: { aggregate: vi.fn() },
   goal: { aggregate: vi.fn() },
   jobRun: {
@@ -54,6 +61,7 @@ const SCRIPTS = {
     import('../../scripts/audit-monthly-reminder-deletions'),
   'report-reminder-runs.ts': () => import('../../scripts/report-reminder-runs'),
   'backfill-app-user-last-seen.ts': () => import('../../scripts/backfill-app-user-last-seen'),
+  'migrate-app-user-identities.ts': () => import('../../scripts/migrate-app-user-identities'),
 };
 const MONGODB_URI = `mongodb://ops-user:${DB_PASSWORD}@db.internal:27017/cervitech?authSource=admin`;
 
@@ -67,6 +75,7 @@ const DATABASE_CLIENTS = [
   'scripts/audit-monthly-reminder-deletions.ts',
   'scripts/report-reminder-runs.ts',
   'scripts/backfill-app-user-last-seen.ts',
+  'scripts/migrate-app-user-identities.ts',
 ];
 
 function typescriptFiles(dir: string): string[] {
@@ -724,6 +733,208 @@ describe('operational scripts (test doubles, no database)', () => {
 
       expect(connectDatabase).not.toHaveBeenCalled();
       expect(models.appUser.aggregate).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+      expectNoSensitiveOutput(output());
+    });
+  });
+
+  // B17: trim and lowercase stored usernames and emails.
+  describe('migrate-app-user-identities', () => {
+    const CONFIRM = '--confirm-api-writes-stopped';
+    const UNIQUE_INDEXES = [
+      { name: '_id_', key: { _id: 1 } },
+      { name: 'username_1', key: { username: 1 }, unique: true },
+      { name: 'email_1', key: { email: 1 }, unique: true },
+    ];
+    const LEGACY_ROWS = [
+      { _id: 'acct-legacy', username: 'Oldname1 ', email: ' Oldname@Example.com' },
+      { _id: 'acct-deleted', username: 'gonename', email: 'Gone@Example.com', deleted: true },
+      { _id: 'acct-clean', username: 'cleanname', email: 'clean@example.com' },
+    ];
+    const NORMALIZED_ROWS = [
+      { _id: 'acct-legacy', username: 'oldname1', email: 'oldname@example.com' },
+      { _id: 'acct-deleted', username: 'gonename', email: 'gone@example.com', deleted: true },
+      { _id: 'acct-clean', username: 'cleanname', email: 'clean@example.com' },
+    ];
+    const COLLIDING_ROWS = [
+      { _id: 'acct-a', username: 'Shared1 ', email: 'a@example.com' },
+      { _id: 'acct-b', username: 'shared1', email: 'b@example.com' },
+    ];
+    const collection = models.appUser.collection;
+    const scans = (...rowSets: object[][]) => {
+      for (const rows of rowSets) {
+        collection.find.mockReturnValueOnce({ toArray: () => Promise.resolve(rows) });
+      }
+    };
+
+    function expectNoIdentityValues(text: string) {
+      expectNoSensitiveOutput(text);
+      expect(text.toLowerCase()).not.toMatch(/oldname|gonename|cleanname|shared1|example|acct-|e11000/);
+    }
+
+    /** For runs that stop before connecting (so never disconnect). */
+    async function runExpectingEarlyExit(args: string[]) {
+      const originalArgv = process.argv;
+      process.argv = [originalArgv[0], 'migrate-app-user-identities.ts', ...args];
+      try {
+        vi.resetModules();
+        await SCRIPTS['migrate-app-user-identities.ts']();
+        await vi.waitFor(() => expect(process.exitCode).toBe(1));
+      } finally {
+        process.argv = originalArgv;
+      }
+    }
+
+    beforeEach(() => {
+      collection.find.mockReset();
+      collection.updateOne.mockReset();
+      collection.indexes.mockReset();
+      collection.indexes.mockResolvedValue(UNIQUE_INDEXES);
+      collection.updateOne.mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
+    });
+
+    it('dry run: inspection connection, counts-only report, no writes', async () => {
+      scans(LEGACY_ROWS);
+
+      await runScript('migrate-app-user-identities.ts');
+      const text = output();
+
+      expect(connectDatabase).toHaveBeenCalledWith(MONGODB_URI, { autoCreateCollectionsAndIndexes: false });
+      expect(text).toContain('Target database: cervitechdb');
+      expect(text).toContain('Mode: DRY RUN');
+      expect(text).toContain('AppUser records scanned (deleted accounts included): 3 (deleted: 1)');
+      expect(text).toContain('  needs trim and lowercase: 1');
+      expect(text).toContain('Planned field updates: 3 (username: 1, email: 2)');
+      expect(text).toContain('Dry run only.');
+      expect(collection.find).toHaveBeenCalledWith(
+        {},
+        { projection: { _id: 1, username: 1, email: 1, deleted: 1 } }
+      );
+      expect(collection.updateOne).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+      expectNoIdentityValues(text);
+    });
+
+    it('dry run with collisions reports them, exits nonzero and writes nothing', async () => {
+      scans(COLLIDING_ROWS);
+
+      await runScript('migrate-app-user-identities.ts');
+      const text = output();
+
+      expect(text).toContain('Apply would be refused.');
+      expect(text).toContain('username collisions after normalization: 1 group(s), 2 account(s)');
+      expect(process.exitCode).toBe(1);
+      expect(collection.updateOne).not.toHaveBeenCalled();
+      expectNoIdentityValues(text);
+    });
+
+    it('--apply without confirming the maintenance window does not connect', async () => {
+      await runExpectingEarlyExit(['--apply']);
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(collection.find).not.toHaveBeenCalled();
+      expect(output()).toContain('--apply requires a maintenance window with API writes stopped.');
+      expect(output()).toContain('No connection was attempted.');
+    });
+
+    it('--apply refuses to write while collisions remain', async () => {
+      scans(COLLIDING_ROWS);
+
+      await runScript('migrate-app-user-identities.ts', ['--apply', CONFIRM]);
+
+      expect(output()).toContain('Apply refused. Nothing was written.');
+      expect(collection.updateOne).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('--apply refuses to write when a unique index is missing or not unique, and never touches indexes', async () => {
+      scans(LEGACY_ROWS);
+      collection.indexes.mockResolvedValue([
+        { name: '_id_', key: { _id: 1 } },
+        { name: 'username_1', key: { username: 1 } },
+      ]);
+
+      await runScript('migrate-app-user-identities.ts', ['--apply', CONFIRM]);
+      const text = output();
+
+      expect(text).toContain('username unique index: NOT UNIQUE');
+      expect(text).toContain('email unique index: MISSING');
+      expect(text).toContain('Apply refused. Nothing was written.');
+      expect(collection.updateOne).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('--apply writes conditional updates through the driver and passes the post-apply audit', async () => {
+      scans(LEGACY_ROWS, NORMALIZED_ROWS);
+
+      await runScript('migrate-app-user-identities.ts', ['--apply', CONFIRM]);
+      const text = output();
+
+      expect(connectDatabase).toHaveBeenCalledWith(MONGODB_URI, { autoCreateCollectionsAndIndexes: false });
+      expect(collection.find).toHaveBeenCalledTimes(2);
+      expect(collection.updateOne).toHaveBeenCalledTimes(3);
+      expect(collection.updateOne).toHaveBeenCalledWith(
+        { _id: 'acct-legacy', username: 'Oldname1 ' },
+        { $set: { username: 'oldname1' } }
+      );
+      expect(collection.updateOne).toHaveBeenCalledWith(
+        { _id: 'acct-deleted', email: 'Gone@Example.com' },
+        { $set: { email: 'gone@example.com' } }
+      );
+      expect(text).toContain('Attempted 3, modified 3');
+      expect(text).toContain('Post-apply audit: 0 field(s) still need normalization; 0 blocking issue(s).');
+      expect(text).toContain('Migration complete.');
+      expect(process.exitCode ?? 0).toBe(0);
+      expectNoIdentityValues(text);
+    });
+
+    it('--apply exits nonzero when the post-apply audit finds residue', async () => {
+      scans(LEGACY_ROWS, LEGACY_ROWS);
+
+      await runScript('migrate-app-user-identities.ts', ['--apply', CONFIRM]);
+
+      expect(output()).toContain('Post-apply audit: 3 field(s) still need normalization');
+      expect(output()).toContain('Migration incomplete.');
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('--apply counts duplicate-key and concurrent-change failures without printing values', async () => {
+      scans(LEGACY_ROWS, NORMALIZED_ROWS);
+      collection.updateOne
+        .mockRejectedValueOnce(
+          Object.assign(new Error('E11000 duplicate key { username: "oldname1" }'), {
+            code: 11000,
+            keyValue: { username: 'oldname1' },
+          })
+        )
+        .mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
+
+      await runScript('migrate-app-user-identities.ts', ['--apply', CONFIRM]);
+      const text = output();
+
+      expect(text).toContain(
+        'Attempted 3, modified 1, changed since scan (skipped) 1, duplicate-key failures 1, other failures 0.'
+      );
+      expect(text).toContain('Migration incomplete.');
+      expect(process.exitCode).toBe(1);
+      expectNoIdentityValues(text);
+    });
+
+    it('stops when no AppUser rows are found (wrong environment) and writes nothing', async () => {
+      scans([]);
+
+      await runScript('migrate-app-user-identities.ts', ['--apply', CONFIRM]);
+
+      expect(output()).toContain('No AppUser records were found in cervitechdb.');
+      expect(collection.updateOne).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('does not connect or echo the value when MONGODB_URI is not a MongoDB URI', async () => {
+      vi.stubEnv('MONGODB_URI', `https://ops-user:${DB_PASSWORD}@db.internal`);
+      await runExpectingEarlyExit([]);
+
+      expect(connectDatabase).not.toHaveBeenCalled();
       expect(output()).toContain('No connection was attempted.');
       expectNoSensitiveOutput(output());
     });

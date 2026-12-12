@@ -82,7 +82,12 @@ router.get('/', authenticateJWT, authorizeRole('BACKOFFICE_USER'), UserControlle
  *             schema:
  *               $ref: '#/components/schemas/ApiErrorResponse'
  */
-router.get('/response-rate', authenticateJWT, authorizeRole('BACKOFFICE_USER'), UserController.getResponseRate);
+router.get(
+  '/response-rate',
+  authenticateJWT,
+  authorizeRole('BACKOFFICE_USER'),
+  UserController.getResponseRate
+);
 
 /**
  * @openapi
@@ -144,8 +149,6 @@ router.get('/response-rate', authenticateJWT, authorizeRole('BACKOFFICE_USER'), 
  */
 router.get('/unsubscribe/:token', UserController.unsubscribeReminderEmailsPage);
 router.post('/unsubscribe/:token', UserController.unsubscribeReminderEmailsOneClick);
-
-
 
 // ---------------------------------------------------------------------------
 // ORDERING IS LOAD-BEARING: every literal /users/<word> route must be
@@ -236,7 +239,12 @@ router.get('/me', authenticateJWT, authorizeRole('APP_USER'), UserController.get
  *       404:
  *         description: User not found
  */
-router.get('/:id', authenticateJWT, authorizeRole('BACKOFFICE_USER'), UserController.fetch_user_profile);
+router.get(
+  '/:id',
+  authenticateJWT,
+  authorizeRole('BACKOFFICE_USER'),
+  UserController.fetch_user_profile
+);
 
 // -------------------------
 // Back office (admin)
@@ -307,6 +315,11 @@ router.delete(
  *   put:
  *     tags: [User]
  *     summary: Update the authenticated user's profile
+ *     description: Email and username are trimmed and lowercased before saving.
+ *       PascalCase field names (Email, FirstName, LastName, Username, Telephone)
+ *       are accepted for legacy clients. Legacy Id, id and _id body keys are
+ *       ignored; the account updated is always the token's subject. Any other
+ *       unknown field is rejected with 400.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -314,19 +327,7 @@ router.delete(
  *       content:
  *         application/json:
  *           schema:
- *             type: object
- *             properties:
- *               email:
- *                 type: string
- *                 format: email
- *               firstName:
- *                 type: string
- *               lastName:
- *                 type: string
- *               username:
- *                 type: string
- *               telephone:
- *                 type: string
+ *             $ref: '#/components/schemas/AppUserProfileUpdateRequest'
  *     responses:
  *       200:
  *         description: Profile updated
@@ -335,7 +336,20 @@ router.delete(
  *             schema:
  *               $ref: '#/components/schemas/ApiSuccessResponse'
  *       400:
- *         description: Update failed
+ *         description: Invalid profile update (empty body, unknown field, or a value
+ *           failing validation), or the account cannot be retrieved
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       409:
+ *         description: Email or username is already in use
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       500:
+ *         description: Unexpected failure while saving the profile
  *         content:
  *           application/json:
  *             schema:
@@ -392,7 +406,12 @@ router.put('/me', authenticateJWT, authorizeRole('APP_USER'), UserController.upd
  *       403:
  *         description: Authenticated app-user token required
  */
-router.put('/me/picture', authenticateJWT, authorizeRole('APP_USER'), UserController.updatePictureUrl);
+router.put(
+  '/me/picture',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.updatePictureUrl
+);
 
 /**
  * @openapi
@@ -490,7 +509,12 @@ router.put(
  *       403:
  *         description: Authenticated app-user token required
  */
-router.put('/me/fcm-token', authenticateJWT, authorizeRole('APP_USER'), UserController.updateFCMToken);
+router.put(
+  '/me/fcm-token',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.updateFCMToken
+);
 
 /**
  * @openapi
@@ -518,7 +542,12 @@ router.put('/me/fcm-token', authenticateJWT, authorizeRole('APP_USER'), UserCont
  *       403:
  *         description: Authenticated app-user token required
  */
-router.post('/me/deletion-requests', authenticateJWT, authorizeRole('APP_USER'), UserController.deleteMyAccount);
+router.post(
+  '/me/deletion-requests',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.deleteMyAccount
+);
 
 /**
  * @openapi

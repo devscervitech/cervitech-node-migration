@@ -46,7 +46,9 @@ export class AppUserService {
 
     const user = await AppUser.findById(userId);
     if (!user) {
-      throw new CustomException('This user cannot be retrieved at the moment. Please contact support.');
+      throw new CustomException(
+        'This user cannot be retrieved at the moment. Please contact support.'
+      );
     }
 
     return this.toAppUserResponse(user);
@@ -247,7 +249,6 @@ export class AppUserService {
         dateCreated: { $gte: startOfDay, $lte: endOfDay },
       });
 
-
       const totalPrompts = responseRates.reduce((sum, r) => sum + (r.prompt || 0), 0);
       const totalResponses = responseRates.reduce((sum, r) => sum + (r.response || 0), 0);
 
@@ -374,11 +375,34 @@ export class AppUserService {
         'This user cannot be retrieved at the moment, please contact support.'
       );
     }
-    user.email = update.email ?? user.email;
-    user.firstName = update.firstName ?? user.firstName;
-    user.lastName = update.lastName ?? user.lastName;
-    user.username = update.username ?? user.username;
-    user.telephone = update.telephone ?? user.telephone;
+
+    const profileIdentityFilters = [
+      ...(update.email !== undefined ? [{ email: update.email }] : []),
+      ...(update.username !== undefined ? [{ username: update.username }] : []),
+    ];
+    if (profileIdentityFilters.length > 0) {
+      const conflictingUser = await AppUser.exists({
+        $or: profileIdentityFilters,
+        _id: { $ne: user._id },
+      });
+      if (conflictingUser) {
+        throw Object.assign(new Error('Email or username already in use.'), {
+          code: 'PROFILE_CONFLICT',
+        });
+      }
+    }
+
+    // B17: assign only the fields the request supplied. Reassigning a stored
+    // value runs the model's trim/lowercase setters, so `user.username =
+    // user.username` would silently rewrite a legacy unnormalized username
+    // during an unrelated change (and could fail with a duplicate key against
+    // a near-duplicate account). Legacy values are normalized only by the
+    // username/email migration.
+    if (update.email !== undefined) user.email = update.email;
+    if (update.firstName !== undefined) user.firstName = update.firstName;
+    if (update.lastName !== undefined) user.lastName = update.lastName;
+    if (update.username !== undefined) user.username = update.username;
+    if (update.telephone !== undefined) user.telephone = update.telephone;
 
     await user.save();
 

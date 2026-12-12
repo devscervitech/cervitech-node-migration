@@ -18,6 +18,7 @@ import { TokenUtil } from '../../src/utils/token.util';
 import { MOBILE_CHANNEL } from '../../src/enums/mobileChannel';
 import {
   appUserChangePasswordSchema,
+  appUserProfileUpdateSchema,
   appUserResetRequestSchema,
   appUserResetPasswordSchema,
   appUserVerifyResetOtpSchema,
@@ -43,9 +44,11 @@ function makeResponse() {
 describe('app-user password policy and username lookup', () => {
   it('uses the normalized signup values for duplicate lookup and account creation', async () => {
     vi.spyOn(AppUser, 'findOne').mockImplementation((async () => null) as any);
-    const create = vi.spyOn(AppUser, 'create').mockImplementation(
-      (async () => ({ toObject: () => ({ email: 'ada@example.com' }) })) as any
-    );
+    const create = vi
+      .spyOn(AppUser, 'create')
+      .mockImplementation((async () => ({
+        toObject: () => ({ email: 'ada@example.com' }),
+      })) as any);
     vi.spyOn(HashUtil, 'hash').mockResolvedValue('password-hash');
 
     const result = await AuthService.signup({
@@ -76,7 +79,7 @@ describe('app-user password policy and username lookup', () => {
   it('uses the normalized login identifier from validation for the account lookup', async () => {
     vi.spyOn(AppUser, 'findOne').mockImplementation((async () => null) as any);
 
-    await AuthService.authenticatev1({
+    const result = await AuthService.authenticatev1({
       emailOrUsername: ' ADA123 ',
       password: 'Strong Pass1!',
       mobileChannel: MOBILE_CHANNEL.WEB,
@@ -85,6 +88,34 @@ describe('app-user password policy and username lookup', () => {
     expect(AppUser.findOne).toHaveBeenCalledWith({
       $or: [{ email: 'ada123' }, { username: 'ada123' }],
     });
+    expect(result).toEqual({
+      success: false,
+      message: 'Invalid email/username or password.',
+    });
+  });
+
+  it('normalizes and restricts app-user profile username and email updates', () => {
+    const result = appUserProfileUpdateSchema.validate({
+      email: ' ADA@example.com ',
+      username: ' Peter123 ',
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.value).toEqual({ email: 'ada@example.com', username: 'peter123' });
+    expect(appUserProfileUpdateSchema.validate({ username: 'bad name' }).error).toBeDefined();
+    expect(
+      appUserProfileUpdateSchema.validate({ username: 'ada', isAdmin: true }).error
+    ).toBeDefined();
+  });
+
+  it('normalizes app-user email and username at the model boundary', () => {
+    const user = new AppUser({
+      email: ' ADA@example.com ',
+      username: ' Peter123 ',
+    });
+
+    expect(user.email).toBe('ada@example.com');
+    expect(user.username).toBe('peter123');
   });
 
   it('uses one password policy and removes whitespace before checking it', () => {
@@ -113,7 +144,11 @@ describe('app-user password policy and username lookup', () => {
 
     const result = await verifyPasswordInput('LegacyPass1!', legacyHash, legacyValue);
 
-    expect(result).toMatchObject({ isValid: true, normalizedPassword: 'LegacyPass1!', needsRehash: true });
+    expect(result).toMatchObject({
+      isValid: true,
+      normalizedPassword: 'LegacyPass1!',
+      needsRehash: true,
+    });
   });
 
   it('requires strong new passwords for app-user change and reset requests', () => {
@@ -131,15 +166,19 @@ describe('app-user password policy and username lookup', () => {
   });
 
   it('validates reset email and OTP types while preserving six-digit leading zeros', () => {
-    expect(appUserResetRequestSchema.validate({ email: ' PERSON@example.com ' }).value)
-      .toEqual({ email: 'person@example.com' });
+    expect(appUserResetRequestSchema.validate({ email: ' PERSON@example.com ' }).value).toEqual({
+      email: 'person@example.com',
+    });
     expect(appUserResetRequestSchema.validate({ email: { $ne: null } }).error).toBeDefined();
-    expect(appUserVerifyResetOtpSchema.validate({ email: 'p@example.com', otp: '000123' }).error)
-      .toBeUndefined();
-    expect(appUserVerifyResetOtpSchema.validate({ email: 'p@example.com', otp: 123456 }).error)
-      .toBeDefined();
-    expect(appUserVerifyResetOtpSchema.validate({ email: 'p@example.com', otp: '12345' }).error)
-      .toBeDefined();
+    expect(
+      appUserVerifyResetOtpSchema.validate({ email: 'p@example.com', otp: '000123' }).error
+    ).toBeUndefined();
+    expect(
+      appUserVerifyResetOtpSchema.validate({ email: 'p@example.com', otp: 123456 }).error
+    ).toBeDefined();
+    expect(
+      appUserVerifyResetOtpSchema.validate({ email: 'p@example.com', otp: '12345' }).error
+    ).toBeDefined();
     expect(emailValidationQuerySchema.validate({ email: { $ne: null } }).error).toBeDefined();
   });
 
@@ -156,9 +195,9 @@ describe('app-user password policy and username lookup', () => {
 
   it('does not hash or save a weak app-user password during change', async () => {
     const currentHash = await HashUtil.hash('Current Pass1!');
-    vi.spyOn(AppUser, 'findById').mockImplementation(
-      (async () => ({ password: currentHash })) as any
-    );
+    vi.spyOn(AppUser, 'findById').mockImplementation((async () => ({
+      password: currentHash,
+    })) as any);
     const hash = vi.spyOn(HashUtil, 'hash');
     const update = vi.spyOn(AppUser, 'findByIdAndUpdate');
 
@@ -171,19 +210,15 @@ describe('app-user password policy and username lookup', () => {
 
   it('hashes the normalized strong password during app-user change', async () => {
     const currentHash = await HashUtil.hash('CurrentPass1!');
-    vi.spyOn(AppUser, 'findById').mockImplementation(
-      (async () => ({ password: currentHash })) as any
-    );
+    vi.spyOn(AppUser, 'findById').mockImplementation((async () => ({
+      password: currentHash,
+    })) as any);
     const hash = vi.spyOn(HashUtil, 'hash').mockResolvedValue('replacement-hash');
-    const update = vi.spyOn(AppUser, 'findByIdAndUpdate').mockImplementation(
-      (async () => null) as any
-    );
+    const update = vi
+      .spyOn(AppUser, 'findByIdAndUpdate')
+      .mockImplementation((async () => null) as any);
 
-    const result = await AuthService.changePassword(
-      'app-user-id',
-      'CurrentPass1!',
-      ' New Pass2! '
-    );
+    const result = await AuthService.changePassword('app-user-id', 'CurrentPass1!', ' New Pass2! ');
 
     expect(result).toMatchObject({ success: true });
     expect(hash).toHaveBeenCalledWith('NewPass2!');
@@ -246,14 +281,35 @@ describe('app-user password policy and username lookup', () => {
     expect(usernameLookup).not.toHaveBeenCalled();
   });
 
-  it('escapes regex metacharacters before querying for a username', async () => {
+  it('checks username availability by exact equality on the trimmed, lowercased input', async () => {
+    const exists = vi
+      .spyOn(AppUser, 'exists')
+      .mockImplementation((async () => ({ _id: 'x' })) as any);
+
+    await expect(AuthService.usernameAlreadyExists('  Peter123 ')).resolves.toBe(true);
+
+    expect(exists).toHaveBeenCalledOnce();
+    expect(exists).toHaveBeenCalledWith({ username: { $eq: 'peter123' } });
+  });
+
+  it('never builds a regex for the username availability lookup', async () => {
     const exists = vi.spyOn(AppUser, 'exists').mockImplementation((async () => null) as any);
 
-    await AuthService.usernameAlreadyExists('a.*');
+    await expect(AuthService.usernameAlreadyExists('a.*')).resolves.toBe(false);
 
     const filter = exists.mock.calls[0][0] as any;
-    expect(filter.username.$regex).toBeInstanceOf(RegExp);
-    expect(filter.username.$regex.source).toBe('^a\\.\\*$');
+    expect(filter).toEqual({ username: { $eq: 'a.*' } });
+    expect(filter.username.$eq).not.toBeInstanceOf(RegExp);
+    expect(JSON.stringify(filter)).not.toContain('$regex');
+  });
+
+  it('rejects a non-string username before querying', async () => {
+    const exists = vi.spyOn(AppUser, 'exists');
+
+    await expect(AuthService.usernameAlreadyExists({ $ne: null } as any)).rejects.toThrow(
+      TypeError
+    );
+    expect(exists).not.toHaveBeenCalled();
   });
 
   it('returns the shared success envelope for username and email checks', async () => {
@@ -262,8 +318,14 @@ describe('app-user password policy and username lookup', () => {
     const usernameResponse = makeResponse();
     const emailResponse = makeResponse();
 
-    await AuthController.usernameAlreadyExists({ query: { username: 'Ada123' } } as any, usernameResponse);
-    await AuthController.isValidEmail({ query: { email: 'invalid' }, body: {} } as any, emailResponse);
+    await AuthController.usernameAlreadyExists(
+      { query: { username: 'Ada123' } } as any,
+      usernameResponse
+    );
+    await AuthController.isValidEmail(
+      { query: { email: 'invalid' }, body: {} } as any,
+      emailResponse
+    );
 
     expect(usernameResponse.json).toHaveBeenCalledWith({
       success: true,
@@ -281,7 +343,10 @@ describe('app-user password policy and username lookup', () => {
     vi.spyOn(AuthService, 'isValidEmail').mockRejectedValue(new Error('database internals'));
     const response = makeResponse();
 
-    await AuthController.isValidEmail({ query: { email: 'valid@example.com' }, body: {} } as any, response);
+    await AuthController.isValidEmail(
+      { query: { email: 'valid@example.com' }, body: {} } as any,
+      response
+    );
 
     expect(response.status).toHaveBeenCalledWith(500);
     expect(response.json).toHaveBeenCalledWith({

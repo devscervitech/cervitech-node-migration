@@ -33,17 +33,11 @@ export const signupSchema = Joi.object({
     'any.required': 'First name is required',
   }),
 
-  confirmPassword: Joi.string()
-    .replace(/\s/g, '')
-    .required()
-    .valid(Joi.ref('password'))
-    .messages({
-      'string.empty': 'Confirm password cannot be empty',
-      'any.required': 'Confirm password is required',
-      'any.only':"Confirm password does not match password"
-    }),
-
-
+  confirmPassword: Joi.string().replace(/\s/g, '').required().valid(Joi.ref('password')).messages({
+    'string.empty': 'Confirm password cannot be empty',
+    'any.required': 'Confirm password is required',
+    'any.only': 'Confirm password does not match password',
+  }),
 
   lastName: Joi.string().required().messages({
     'string.empty': 'Last name cannot be empty',
@@ -75,11 +69,7 @@ export const signupSchema = Joi.object({
 
   fcmToken: Joi.string().optional().allow(null, ''),
   pictureUrl: Joi.string().uri().optional().allow(null, ''),
-})
-.prefs({ abortEarly: false }); 
-
-
-
+}).prefs({ abortEarly: false });
 
 export const loginSchema = Joi.object({
   emailOrUsername: Joi.string().trim().lowercase().required().messages({
@@ -92,11 +82,11 @@ export const loginSchema = Joi.object({
     .description('All whitespace is removed before password verification.')
     .required()
     .messages({
-    'string.empty': 'Password cannot be empty',
-    'any.required': 'Password is required',
-  }),
+      'string.empty': 'Password cannot be empty',
+      'any.required': 'Password is required',
+    }),
 
-   mobileChannel: Joi.number()
+  mobileChannel: Joi.number()
     .required()
     .valid(...Object.values(MOBILE_CHANNEL))
     .messages({
@@ -104,21 +94,29 @@ export const loginSchema = Joi.object({
       'any.required': 'Mobile channel is required',
       'any.only': 'Invalid mobile channel provided',
     }),
-})
-.prefs({ abortEarly: false }); 
+}).prefs({ abortEarly: false });
 
-const normalizedEmailSchema = Joi.string()
-  .trim()
-  .lowercase()
-  .email()
-  .max(254)
-  .required()
-  .messages({
-    'string.base': 'Email must be a string',
-    'string.email': 'Email must be a valid email address',
-    'string.max': 'Email cannot exceed 254 characters',
-    'any.required': 'Email is required',
-  });
+const normalizedEmailSchema = Joi.string().trim().lowercase().email().max(254).required().messages({
+  'string.base': 'Email must be a string',
+  'string.email': 'Email must be a valid email address',
+  'string.max': 'Email cannot exceed 254 characters',
+  'any.required': 'Email is required',
+});
+
+export const appUserProfileUpdateSchema = Joi.object({
+  email: Joi.string().trim().lowercase().email().max(254),
+  firstName: Joi.string().trim().min(1).max(100),
+  lastName: Joi.string().trim().min(1).max(100),
+  username: Joi.string()
+    .trim()
+    .lowercase()
+    .min(3)
+    .max(50)
+    .pattern(/^[a-zA-Z0-9]+$/, { name: 'alphanumeric characters' }),
+  telephone: Joi.string().trim().max(32).allow(''),
+})
+  .min(1)
+  .prefs({ abortEarly: false, allowUnknown: false });
 
 export const appUserChangePasswordSchema = Joi.object({
   formerPassword: Joi.string().min(1).max(4096).required().messages({
@@ -141,11 +139,14 @@ export const appUserResetRequestSchema = Joi.object({
 
 export const appUserVerifyResetOtpSchema = Joi.object({
   email: normalizedEmailSchema,
-  otp: Joi.string().pattern(/^\d{6}$/).required().messages({
-    'string.base': 'OTP must be a string',
-    'string.pattern.base': 'OTP must be a 6-digit code',
-    'any.required': 'OTP is required',
-  }),
+  otp: Joi.string()
+    .pattern(/^\d{6}$/)
+    .required()
+    .messages({
+      'string.base': 'OTP must be a string',
+      'string.pattern.base': 'OTP must be a 6-digit code',
+      'any.required': 'OTP is required',
+    }),
 }).prefs({ abortEarly: false, allowUnknown: false });
 
 export const usernameExistsQuerySchema = Joi.object({
@@ -174,18 +175,14 @@ export const emailValidationQuerySchema = Joi.object({
   }),
 }).prefs({ abortEarly: false, allowUnknown: false });
 
-
 export const logoutSchema = Joi.object({
-    userId: Joi.string().required().messages({
-        'any.required': 'User id is required',
-        'string.empty': 'User id cannot be empty'
-    }),
+  userId: Joi.string().required().messages({
+    'any.required': 'User id is required',
+    'string.empty': 'User id cannot be empty',
+  }),
 
-    token: Joi.string().required().messages({
-        'any.required': 'Token is required',
-        'string.empty': 'Token cannot be empty'
-    })
-})
-.prefs({ abortEarly: false }); 
-
-
+  token: Joi.string().required().messages({
+    'any.required': 'Token is required',
+    'string.empty': 'Token cannot be empty',
+  }),
+}).prefs({ abortEarly: false });

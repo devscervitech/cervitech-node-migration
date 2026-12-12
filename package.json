@@ -19,6 +19,7 @@
     "report:reminder-runs": "tsx scripts/report-reminder-runs.ts",
     "migrate:backoffice-access-levels": "tsx scripts/migrate-backoffice-access-levels.ts",
     "migrate:app-user-prompt": "tsx scripts/migrate-app-user-prompt.ts",
+    "migrate:app-user-identities": "tsx scripts/migrate-app-user-identities.ts",
     "backfill:app-user-last-seen": "tsx scripts/backfill-app-user-last-seen.ts",
     "bootstrap:backoffice-admin": "tsx scripts/bootstrap-backoffice-admin.ts"
   },

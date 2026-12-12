@@ -36,43 +36,46 @@ export interface IAppUser extends IUser {
   lastBadPostureAlertSentAt?: Date;
 }
 
-const AppUserSchema: Schema = new Schema<IAppUser>({
-  firstName: { type: String, required: true },
-  lastName: { type: String, required: true },
-  email: { type: String, required: true, unique: true },
-  password: { type: String, required: true },
-  pictureUrl: { type: String },
-  fcmToken: { type: String },
-  username: { type: String, required: true, unique: true },
-  lastLoginDateTime: { type: Date, default: Date.now },
-  // No default: a missing value means "no activity evidence", which the reminder
-  // job treats as not-inactive (never emailed blind). Backfill fills it.
-  lastSeenAt: { type: Date },
-  allowPushNotifications: { type: Boolean, default: true },
-  allowReminderEmails: { type: Boolean, default: true },
-  reminderEmailCount: { type: Number, default: 0 },
-  hasPaid: { type: Boolean, default: false },
-  isGoalOn: { type: Boolean, default: false },
-  responseRate: { type: Number, default: 0 },
-  notificationResponse: { type: Number },
-  currentTargetedAverageNeckAngle: { type: Number, default: 0 }, 
-  dateRegistered: { type: Date, default: Date.now }, 
+const AppUserSchema: Schema = new Schema<IAppUser>(
+  {
+    firstName: { type: String, required: true },
+    lastName: { type: String, required: true },
+    email: { type: String, required: true, unique: true, trim: true, lowercase: true },
+    password: { type: String, required: true },
+    pictureUrl: { type: String },
+    fcmToken: { type: String },
+    username: { type: String, required: true, unique: true, trim: true, lowercase: true },
+    lastLoginDateTime: { type: Date, default: Date.now },
+    // No default: a missing value means "no activity evidence", which the reminder
+    // job treats as not-inactive (never emailed blind). Backfill fills it.
+    lastSeenAt: { type: Date },
+    allowPushNotifications: { type: Boolean, default: true },
+    allowReminderEmails: { type: Boolean, default: true },
+    reminderEmailCount: { type: Number, default: 0 },
+    hasPaid: { type: Boolean, default: false },
+    isGoalOn: { type: Boolean, default: false },
+    responseRate: { type: Number, default: 0 },
+    notificationResponse: { type: Number },
+    currentTargetedAverageNeckAngle: { type: Number, default: 0 },
+    dateRegistered: { type: Date, default: Date.now },
 
-  neckAngleRecords: [NeckAngleRecordSchema],
+    neckAngleRecords: [NeckAngleRecordSchema],
 
-  mobileChannel: {
-    type: Number, 
-    enum: Object.values(MOBILE_CHANNEL).filter(val => typeof val === 'number'), 
-    default: MOBILE_CHANNEL.WEB,
+    mobileChannel: {
+      type: Number,
+      enum: Object.values(MOBILE_CHANNEL).filter((val) => typeof val === 'number'),
+      default: MOBILE_CHANNEL.WEB,
+    },
+    prompt: { type: Number, default: 5, min: 1 },
+    notificationCount: { type: Number },
+    deleted: { type: Boolean, default: false },
+    lastGoalReminderSentAt: { type: Date },
+    lastGoalProgressSentAt: { type: Date },
+    lastCheckInReminderSentAt: { type: Date },
+    lastBadPostureAlertSentAt: { type: Date },
   },
-  prompt: { type: Number, default: 5, min: 1 },
-  notificationCount: { type: Number },
-  deleted: { type: Boolean, default: false },
-  lastGoalReminderSentAt: { type: Date },
-  lastGoalProgressSentAt: { type: Date },
-  lastCheckInReminderSentAt: { type: Date },
-  lastBadPostureAlertSentAt: { type: Date },
-}, { timestamps: true });
+  { timestamps: true }
+);
 
 const AppUser = mongoose.models.AppUser || mongoose.model<IAppUser>('AppUser', AppUserSchema);
 
