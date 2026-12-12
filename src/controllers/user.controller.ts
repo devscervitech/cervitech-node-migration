@@ -12,6 +12,7 @@ import TokenBlacklist from '../models/TokenBlacklist';
 import { CustomException } from '../utils/customException';
 import { sendSuccess, sendError, requireAuthenticatedUserId } from '../utils/apiResponse';
 import { singleString } from '../utils/compat.util';
+import { appUserProfileUpdateSchema } from '../validation/schemas/auth.schema';
 
 export class UserController {
   // -------------------------
@@ -105,7 +106,11 @@ export class UserController {
   // 400, so the same words reached clients as 400, 401 and 403 depending on
   // the route -- anything matching on the message classified them wrongly.
   static async checkDeletionRequest(req: Request, res: Response): Promise<void> {
-    const token = (req.params.token as string) ?? (req.query.token as string) ?? req.body.Token ?? req.body.token;
+    const token =
+      (req.params.token as string) ??
+      (req.query.token as string) ??
+      req.body.Token ??
+      req.body.token;
     if (!token) {
       sendError(res, 400, 'Token is required.');
       return;
@@ -124,7 +129,12 @@ export class UserController {
         return;
       }
 
-      sendSuccess(res, { valid: true, pending: true }, 'Token is valid; deletion is pending confirmation.', 200);
+      sendSuccess(
+        res,
+        { valid: true, pending: true },
+        'Token is valid; deletion is pending confirmation.',
+        200
+      );
     } catch (error: any) {
       logger.error('CheckDeletionRequest Error:', error);
       sendError(res, 400, 'This account-deletion link is invalid or has expired.');
@@ -135,7 +145,11 @@ export class UserController {
   // Confirm deletion via token (destructive)
   // -------------------------
   static async confirmDeleteMyAccount(req: Request, res: Response): Promise<void> {
-    const token = (req.params.token as string) ?? (req.query.token as string) ?? req.body.Token ?? req.body.token;
+    const token =
+      (req.params.token as string) ??
+      (req.query.token as string) ??
+      req.body.Token ??
+      req.body.token;
     if (!token) {
       sendError(res, 400, 'Token is required.');
       return;
@@ -177,14 +191,16 @@ export class UserController {
   // session — like the deletion-request links, the token is the credential, so
   // a bad token is a 400, not the middleware's 401.
   private static unsubscribeConfirmationPage(): string {
-    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />` +
+    return (
+      `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />` +
       `<meta name="viewport" content="width=device-width, initial-scale=1" />` +
       `<title>Unsubscribed — CerviTech</title></head>` +
       `<body style="font-family:system-ui,sans-serif;max-width:480px;margin:64px auto;padding:0 20px;text-align:center;color:#020304">` +
       `<h1 style="font-size:20px">You're unsubscribed</h1>` +
       `<p style="font-size:15px;line-height:22px;color:#444">You will no longer receive the monthly "We Miss You" reminder emails from CerviTech. ` +
       `This does not affect password-reset or other account emails. You can turn reminders back on anytime from the app.</p>` +
-      `</body></html>`;
+      `</body></html>`
+    );
   }
 
   static async unsubscribeReminderEmailsPage(req: Request, res: Response): Promise<void> {
@@ -278,26 +294,58 @@ export class UserController {
     const userId = requireAuthenticatedUserId(req, res);
     if (!userId) return;
 
-    try {
-      const normalizedUpdate: {
-        email?: string;
-        firstName?: string;
-        lastName?: string;
-        username?: string;
-        telephone?: string;
-      } = {
-        email: req.body.email ?? req.body.Email,
-        firstName: req.body.firstName ?? req.body.FirstName,
-        lastName: req.body.lastName ?? req.body.LastName,
-        username: (req.body.username ?? req.body.Username)?.toLowerCase?.(),
-        telephone: req.body.telephone ?? req.body.Telephone,
-      };
+    const fieldAliases: Record<string, string> = {
+      email: 'Email',
+      firstName: 'FirstName',
+      lastName: 'LastName',
+      username: 'Username',
+      telephone: 'Telephone',
+    };
+    const requestBody = req.body;
+    if (!requestBody || typeof requestBody !== 'object' || Array.isArray(requestBody)) {
+      sendError(res, 400, 'Invalid profile update.');
+      return;
+    }
 
-      const updatedUser = await AppUserService.updateUser(userId, normalizedUpdate);
+    // Legacy clients send their own Id/id/_id in the body. Those keys are
+    // accepted and ignored (the account always comes from the token above);
+    // any other unknown key is rejected.
+    const ignoredIdentityKeys = ['Id', 'id', '_id'];
+    const allowedKeys = new Set([
+      ...Object.keys(fieldAliases).flatMap((key) => [key, fieldAliases[key]]),
+      ...ignoredIdentityKeys,
+    ]);
+    if (Object.keys(requestBody).some((key) => !allowedKeys.has(key))) {
+      sendError(res, 400, 'Invalid profile update.');
+      return;
+    }
+
+    const candidate: Record<string, unknown> = {};
+    for (const [field, alias] of Object.entries(fieldAliases)) {
+      const value = requestBody[field] ?? requestBody[alias];
+      if (value !== undefined) candidate[field] = value;
+    }
+
+    const validation = appUserProfileUpdateSchema.validate(candidate);
+    if (validation.error) {
+      sendError(res, 400, 'Invalid profile update.');
+      return;
+    }
+
+    try {
+      const updatedUser = await AppUserService.updateUser(userId, validation.value);
       sendSuccess(res, updatedUser, 'User profile updated successfully.', 200);
     } catch (err: any) {
-      logger.error('UpdateUser Error:', err);
-      sendError(res, 400, err.message || 'Failed to update user.');
+      if (err?.code === 11000 || err?.code === 'PROFILE_CONFLICT') {
+        sendError(res, 409, 'Email or username is already in use.');
+        return;
+      }
+      if (err instanceof CustomException) {
+        sendError(res, 400, err.message);
+        return;
+      }
+      logger.error('UpdateUser failed', { userId, errorName: err?.name ?? 'UnknownError' });
+      sendError(res, 500, 'Failed to update user.');
     }
   }
 

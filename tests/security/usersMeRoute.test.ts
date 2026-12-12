@@ -28,7 +28,9 @@ vi.mock('../../src/utils/token.util', () => {
     },
   };
 });
-vi.mock('../../src/models/TokenBlacklist', () => ({ default: { findOne: vi.fn(async () => null) } }));
+vi.mock('../../src/models/TokenBlacklist', () => ({
+  default: { findOne: vi.fn(async () => null) },
+}));
 
 const OWN_PROFILE = {
   id: 'owner',
@@ -47,12 +49,21 @@ vi.mock('../../src/services/appUserServices/getUserData', () => ({
     getAllowPushNotificationStatus: vi.fn(async () => true),
   },
 }));
+vi.mock('../../src/services/appUserServices/appUserService.service', () => ({
+  AppUserService: {
+    updateUser: vi.fn(async (_userId: string, update: Record<string, unknown>) => ({
+      id: 'owner',
+      ...update,
+    })),
+  },
+}));
 
 import userRoutes from '../../src/routes/users.routes';
 import { GetUserDataService } from '../../src/services/appUserServices/getUserData';
+import { AppUserService } from '../../src/services/appUserServices/appUserService.service';
 import { swaggerSpec } from '../../src/config/swagger';
 
-async function request(path: string, auth?: string) {
+async function request(path: string, auth?: string, method = 'GET', body?: object) {
   const app = express();
   app.use(express.json());
   app.use('/users', userRoutes);
@@ -60,9 +71,14 @@ async function request(path: string, auth?: string) {
   await new Promise<void>((resolve) => server.once('listening', resolve));
   try {
     const res = await fetch(`http://127.0.0.1:${(server.address() as any).port}${path}`, {
-      headers: auth ? { Authorization: `Bearer ${auth}` } : {},
+      method,
+      headers: {
+        ...(auth ? { Authorization: `Bearer ${auth}` } : {}),
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
     });
-    return { status: res.status, body: await res.json() as any };
+    return { status: res.status, body: (await res.json()) as any };
   } finally {
     await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
   }
@@ -120,11 +136,90 @@ describe('GET /users/me', () => {
   });
 
   it('does not leak internal errors', async () => {
-    vi.mocked(GetUserDataService.getOwnProfile).mockRejectedValueOnce(new Error('connection reset'));
+    vi.mocked(GetUserDataService.getOwnProfile).mockRejectedValueOnce(
+      new Error('connection reset')
+    );
     const { status, body } = await request('/users/me', 'app');
     expect(status).toBe(500);
     expect(body.message).toBe('Internal server error.');
     expect(JSON.stringify(body)).not.toContain('connection reset');
+  });
+});
+
+describe('PUT /users/me', () => {
+  it('normalizes profile identity fields before saving and accepts legacy field casing', async () => {
+    const { status } = await request('/users/me', 'app', 'PUT', {
+      Email: ' ADA@example.com ',
+      Username: ' Peter123 ',
+    });
+
+    expect(status).toBe(200);
+    expect(AppUserService.updateUser).toHaveBeenCalledWith('owner', {
+      email: 'ada@example.com',
+      username: 'peter123',
+    });
+  });
+
+  it('rejects invalid usernames and unknown profile fields before saving', async () => {
+    const invalidUsername = await request('/users/me', 'app', 'PUT', { username: 'bad name' });
+    const unknownField = await request('/users/me', 'app', 'PUT', {
+      username: 'ada',
+      isAdmin: true,
+    });
+
+    expect(invalidUsername.status).toBe(400);
+    expect(unknownField.status).toBe(400);
+    expect(AppUserService.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('ignores legacy Id/id/_id body keys and never passes them to the service', async () => {
+    const { status } = await request('/users/me', 'app', 'PUT', {
+      Id: 'victim',
+      id: 'victim',
+      _id: 'victim',
+      Username: 'Peter123',
+    });
+
+    expect(status).toBe(200);
+    expect(AppUserService.updateUser).toHaveBeenCalledWith('owner', { username: 'peter123' });
+  });
+
+  it('still rejects an identity-only body as an empty update', async () => {
+    const { status } = await request('/users/me', 'app', 'PUT', { Id: 'victim' });
+
+    expect(status).toBe(400);
+    expect(AppUserService.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('does not expose duplicate-key values from the database', async () => {
+    vi.mocked(AppUserService.updateUser).mockRejectedValueOnce(
+      Object.assign(new Error('E11000 duplicate key secret@example.com'), {
+        code: 11000,
+        keyValue: { email: 'secret@example.com' },
+      })
+    );
+
+    const { status, body } = await request('/users/me', 'app', 'PUT', {
+      email: 'secret@example.com',
+    });
+
+    expect(status).toBe(409);
+    expect(body.message).toBe('Email or username is already in use.');
+    expect(JSON.stringify(body)).not.toContain('secret@example.com');
+    expect(JSON.stringify(body)).not.toContain('E11000');
+  });
+
+  it('preserves the safe missing-account response', async () => {
+    vi.mocked(AppUserService.updateUser).mockRejectedValueOnce(
+      new CustomException('This user cannot be retrieved at the moment, please contact support.')
+    );
+
+    const { status, body } = await request('/users/me', 'app', 'PUT', { username: 'ada' });
+
+    expect(status).toBe(400);
+    expect(body.message).toBe(
+      'This user cannot be retrieved at the moment, please contact support.'
+    );
   });
 });
 
@@ -145,6 +240,11 @@ describe('OpenAPI', () => {
   it('documents the route with bearer auth', () => {
     const paths = (swaggerSpec as any).paths;
     expect(paths['/users/me'].get.security).toEqual([{ bearerAuth: [] }]);
+    expect(paths['/users/me'].put.security).toEqual([{ bearerAuth: [] }]);
+    expect(paths['/users/me'].put.requestBody.content['application/json'].schema).toEqual({
+      $ref: '#/components/schemas/AppUserProfileUpdateRequest',
+    });
+    expect(paths['/users/me'].put.responses).toHaveProperty('409');
   });
 
   it('documents 401 and 403 separately', () => {

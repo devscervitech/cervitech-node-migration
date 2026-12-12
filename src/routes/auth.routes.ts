@@ -281,6 +281,9 @@ router.post('/logout', authenticateJWT, authorizeRole('APP_USER'), AuthControlle
  *   get:
  *     tags: [Auth]
  *     summary: Check whether a username is already taken
+ *     description: The username is trimmed and lowercased, then compared by exact
+ *       match against stored usernames, which are stored trimmed and lowercased.
+ *       The check is therefore case-insensitive.
  *     parameters:
  *       - in: query
  *         name: username
