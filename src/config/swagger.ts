@@ -22,6 +22,7 @@ import {
   backofficeResetPasswordSchema,
 } from '../validation/schemas/backOfficeUser.schema';
 import { goalTurnOnSchema } from '../validation/schemas/goal.schema';
+import { neckAngleBatchSchema } from '../validation/schemas/neckAngle.schema';
 
 // Request-body schemas are derived from the same Joi schemas the controllers
 // validate against at runtime, so the docs can't drift from actual behavior.
@@ -102,6 +103,7 @@ const definition: swaggerJSDoc.OAS3Definition = {
         },
       },
       GoalTurnOnRequest: fromJoi(goalTurnOnSchema),
+      NeckAngleBatchRequest: fromJoi(neckAngleBatchSchema),
       CreateBackofficeUserRequest: fromJoi(createBackofficeUserSchema),
       UpdateBackofficeProfileRequest: fromJoi(updateBackofficeProfileSchema),
       UpdateBackofficeAccessRequest: fromJoi(updateBackofficeAccessSchema),

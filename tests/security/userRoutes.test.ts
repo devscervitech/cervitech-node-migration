@@ -22,7 +22,7 @@ it('denies app-user access to administrative profile reads',async()=>{
  for(const path of ['/users/?email=other','/users/response-rate?id=other','/users/other'])expect((await request(path,'GET',true)).status).toBe(403);
 });
 it('ignores attacker-selected batch owner',async()=>{
- expect((await request('/neck-angle/records/batch','POST',true,{appUserId:'victim',neckAngleRecords:[{angle:10}]})).status).toBe(200);
+ expect((await request('/neck-angle/records/batch','POST',true,{appUserId:'victim',neckAngleRecords:[{angle:10,dateTimeRecorded:'2026-12-01T10:00:00.000Z'}]})).status).toBe(200);
  expect(NeckAngleService.postBatchNeckAngleRecordAsync).toHaveBeenCalledWith(expect.objectContaining({appUserId:'owner'}));
 });
 it('removes test routes and their OpenAPI paths',async()=>{

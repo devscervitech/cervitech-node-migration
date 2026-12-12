@@ -15,6 +15,7 @@ const jobs = vi.hoisted(() => ({
   startPushReceiptsJob: vi.fn(),
   rateLimitInit: vi.fn(async () => undefined),
   otpCreateIndexes: vi.fn(async () => undefined),
+  neckAngleCreateIndexes: vi.fn(async () => undefined),
 }));
 
 vi.mock('../../src/jobs/monthlyReminder.job', () => ({
@@ -31,6 +32,11 @@ vi.mock('../../src/models/AuthRateLimitBucket', () => ({ default: { init: jobs.r
 vi.mock('../../src/models/OtpCode', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/models/OtpCode')>()),
   default: { createIndexes: jobs.otpCreateIndexes },
+}));
+// Keep the real model module; only the neck-angle model's index build is replaced.
+vi.mock('../../src/models/NeckAngleRecord', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/models/NeckAngleRecord')>()),
+  NeckAngleRecordModel: { createIndexes: jobs.neckAngleCreateIndexes },
 }));
 
 import { handleStartupFailure, startServer } from '../../src/server';
@@ -125,7 +131,18 @@ describe('startServer', () => {
     expect(exit).toHaveBeenCalledWith(1);
   });
 
-  it('connects, builds the rate-limit and OTP indexes, then listens and starts jobs, in that order', async () => {
+  it('rejects without listening or starting jobs when the neck-angle idempotency index cannot be built', async () => {
+    vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
+    jobs.neckAngleCreateIndexes.mockRejectedValueOnce(new Error('neck-angle index build failed'));
+    const createServer = vi.spyOn(http, 'createServer');
+
+    await expect(startServer()).rejects.toThrow('neck-angle index build failed');
+    expect(jobs.otpCreateIndexes).toHaveBeenCalledTimes(1);
+    expect(createServer).not.toHaveBeenCalled();
+    for (const start of jobStarters) expect(start).not.toHaveBeenCalled();
+  });
+
+  it('connects, builds the rate-limit, OTP and neck-angle indexes, then listens and starts jobs, in that order', async () => {
     const connect = vi.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
     const createServer = vi.spyOn(http, 'createServer');
 
@@ -135,6 +152,7 @@ describe('startServer', () => {
         connect,
         jobs.rateLimitInit,
         jobs.otpCreateIndexes,
+        jobs.neckAngleCreateIndexes,
         createServer,
         jobs.startMonthlyReminderJob,
       ].map((fn) => fn.mock.invocationCallOrder[0]);
@@ -142,6 +160,7 @@ describe('startServer', () => {
       expect(order.every((position) => typeof position === 'number')).toBe(true);
       expect([...order].sort((a, b) => a - b)).toEqual(order);
       expect(jobs.otpCreateIndexes).toHaveBeenCalledTimes(1);
+      expect(jobs.neckAngleCreateIndexes).toHaveBeenCalledTimes(1);
       expect(server.listening).toBe(true);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -58,7 +58,7 @@ The app-user limits are: signup 5/hour; login 10/15 minutes; reset request 5/15 
 
 ## Neck Angle (`/api/v1/neck-angle`)
 
-- POST `/records/batch` — auth+role `APP_USER`; records are assigned to the authenticated user — `NeckAngleController.postBatchNeckAngleRecords` — body: `neckAngleRecords`
+- POST `/records/batch` — auth+role `APP_USER`; records are assigned to the authenticated user; a record whose optional `clientRecordId` is already stored for that user is skipped and the request still returns 200 (NECK-01) — `NeckAngleController.postBatchNeckAngleRecords` — body: `neckAngleRecords` (each: `angle`, `dateTimeRecorded`, optional `clientRecordId`, optional `context`)
 - POST `/records/random` — auth+role `BACKOFFICE_USER`+`ADMIN`+writable — `NeckAngleController.postRandomTestBatchNeckAngleRecords`
 - GET `/stats` — auth+role `APP_USER` — `NeckAngleController.getUserNeckAngleStatistics`
 - POST `/notification-count/reset` — auth+role `APP_USER` — `NeckAngleController.resetNotificationCount`

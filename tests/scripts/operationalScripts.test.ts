@@ -54,6 +54,7 @@ const SCRIPTS = {
     import('../../scripts/audit-monthly-reminder-deletions'),
   'report-reminder-runs.ts': () => import('../../scripts/report-reminder-runs'),
   'backfill-app-user-last-seen.ts': () => import('../../scripts/backfill-app-user-last-seen'),
+  'audit-neck-angle-duplicates.ts': () => import('../../scripts/audit-neck-angle-duplicates'),
 };
 const MONGODB_URI = `mongodb://ops-user:${DB_PASSWORD}@db.internal:27017/cervitech?authSource=admin`;
 
@@ -67,6 +68,7 @@ const DATABASE_CLIENTS = [
   'scripts/audit-monthly-reminder-deletions.ts',
   'scripts/report-reminder-runs.ts',
   'scripts/backfill-app-user-last-seen.ts',
+  'scripts/audit-neck-angle-duplicates.ts',
 ];
 
 function typescriptFiles(dir: string): string[] {
@@ -724,6 +726,175 @@ describe('operational scripts (test doubles, no database)', () => {
 
       expect(connectDatabase).not.toHaveBeenCalled();
       expect(models.appUser.aggregate).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+      expectNoSensitiveOutput(output());
+    });
+  });
+
+  // NECK-01: read-only dry run of retry duplicates (same appUserId and
+  // dateTimeRecorded to the millisecond). Deletes nothing.
+  describe('audit-neck-angle-duplicates', () => {
+    const USER_A = '64b7f0c2a1b2c3d4e5f60718';
+    const USER_B = '64b7f0c2a1b2c3d4e5f60719';
+    const AT = new Date('2026-12-08T13:00:00.554Z');
+    const LATER = new Date('2026-12-09T08:30:00.001Z');
+    // ObjectIds sort by creation time: ...a01 was inserted before ...a02.
+    const ORIGINAL = '6755a1000000000000000a01';
+    const RETRY = '6755a1100000000000000a02';
+
+    const retryGroup = {
+      _id: { appUserId: USER_A, dateTimeRecorded: AT },
+      count: 2,
+      // Stored order deliberately puts the retry first.
+      records: [
+        { _id: RETRY, counter: 8, angle: 35, craniumVertebralAngle: 55 },
+        { _id: ORIGINAL, counter: 7, angle: 35, craniumVertebralAngle: 55 },
+      ],
+    };
+    const conflictingGroup = {
+      _id: { appUserId: USER_B, dateTimeRecorded: LATER },
+      count: 2,
+      records: [
+        { _id: '6755b1000000000000000b01', counter: 3, angle: 20, craniumVertebralAngle: 70, context: 'in-use' },
+        { _id: '6755b1100000000000000b02', counter: 4, angle: 48, craniumVertebralAngle: 42, context: 'in-motion' },
+      ],
+    };
+
+    beforeEach(() => {
+      models.neckAngleRecord.aggregate.mockReset();
+      models.appUser.aggregate.mockReset();
+      models.appUser.updateMany.mockReset();
+      models.appUser.bulkWrite.mockReset();
+      models.neckAngleRecord.aggregate.mockResolvedValue([retryGroup, conflictingGroup]);
+      models.appUser.aggregate.mockResolvedValue([
+        { appUserId: USER_A, dateTimeRecorded: AT, recordId: RETRY },
+        { appUserId: USER_A, dateTimeRecorded: AT, recordId: ORIGINAL },
+        { appUserId: USER_B, dateTimeRecorded: LATER, recordId: '6755b1000000000000000b01' },
+      ]);
+    });
+
+    it('connects to cervitechdb with automatic collection and index creation disabled', async () => {
+      await runScript('audit-neck-angle-duplicates.ts');
+
+      expect(connectDatabase).toHaveBeenCalledOnce();
+      expect(connectDatabase).toHaveBeenCalledWith(MONGODB_URI, { autoCreateCollectionsAndIndexes: false });
+      expect(output()).toContain('Target database: cervitechdb');
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('groups by appUserId and exact dateTimeRecorded, keeping groups of two or more', async () => {
+      await runScript('audit-neck-angle-duplicates.ts');
+
+      const [pipeline] = models.neckAngleRecord.aggregate.mock.calls[0] as [any[]];
+      expect(pipeline[0].$group._id).toEqual({ appUserId: '$appUserId', dateTimeRecorded: '$dateTimeRecorded' });
+      expect(pipeline[1]).toEqual({ $match: { count: { $gt: 1 } } });
+    });
+
+    it('lists each group with record IDs, the record to keep and the embedded copies', async () => {
+      await runScript('audit-neck-angle-duplicates.ts');
+      const text = output();
+
+      expect(text).toContain(
+        'Duplicate groups: 2; records a cleanup would remove: 2; users affected: 2; groups needing manual review: 1'
+      );
+      expect(text).toContain(
+        `Group 1: appUserId ${USER_A}, dateTimeRecorded 2026-12-08T13:00:00.554Z, 2 records, retry duplicate`
+      );
+      // The earliest-inserted record is kept, whatever order the database returned.
+      const keep = text.indexOf(`keep   _id=${ORIGINAL} counter=7`);
+      const remove = text.indexOf(`remove _id=${RETRY} counter=8`);
+      expect(keep).toBeGreaterThan(-1);
+      expect(remove).toBeGreaterThan(keep);
+      expect(text).toContain('clientRecordId=<none> context=<none>');
+      expect(text).toContain(`Embedded AppUser copies at this timestamp: 2 [${RETRY}, ${ORIGINAL}]`);
+      expect(text).toContain(
+        `Group 2: appUserId ${USER_B}, dateTimeRecorded 2026-12-09T08:30:00.001Z, 2 records, MANUAL REVIEW (angles differ)`
+      );
+      expect(text).toContain('Retention rule: keep the earliest-inserted record');
+      expect(text).toContain('Audit complete: only read queries were issued; nothing was changed.');
+      expectNoSensitiveOutput(text);
+    });
+
+    it('looks up embedded copies only for the listed users and timestamps', async () => {
+      await runScript('audit-neck-angle-duplicates.ts');
+
+      const [pipeline] = models.appUser.aggregate.mock.calls[0] as [any[]];
+      expect(pipeline[0].$match._id.$in.map(String)).toEqual([USER_A, USER_B]);
+      expect(pipeline[2]).toEqual({ $match: { 'neckAngleRecords.dateTimeRecorded': { $in: [AT, LATER] } } });
+    });
+
+    it('issues only read queries', async () => {
+      await runScript('audit-neck-angle-duplicates.ts');
+
+      expect(models.appUser.updateMany).not.toHaveBeenCalled();
+      expect(models.appUser.bulkWrite).not.toHaveBeenCalled();
+      expect(Object.keys(models.neckAngleRecord)).toEqual(['aggregate']);
+    });
+
+    it('reports no duplicates and skips the embedded lookup when there are none', async () => {
+      models.neckAngleRecord.aggregate.mockResolvedValue([]);
+
+      await runScript('audit-neck-angle-duplicates.ts');
+
+      expect(output()).toContain('Duplicate groups: 0;');
+      expect(output()).toContain('Audit complete: no duplicates found.');
+      expect(models.appUser.aggregate).not.toHaveBeenCalled();
+    });
+
+    it('limits detail with --limit while still counting every group', async () => {
+      await runScript('audit-neck-angle-duplicates.ts', ['--limit=1']);
+      const text = output();
+
+      expect(text).toContain('Duplicate groups: 2;');
+      expect(text).toContain('Group 1:');
+      expect(text).not.toContain('Group 2:');
+      expect(text).toContain('Detail shown for 1 of 2 groups; pass --limit=N to see more.');
+    });
+
+    it('withholds stored values outside a plain character set', async () => {
+      models.neckAngleRecord.aggregate.mockResolvedValue([
+        {
+          ...retryGroup,
+          records: [
+            { ...retryGroup.records[0], clientRecordId: ESCAPE_SEQUENCE_VALUE },
+            { ...retryGroup.records[1], clientRecordId: EMAIL_VALUE, context: { $gt: '' } },
+          ],
+        },
+      ]);
+
+      await runScript('audit-neck-angle-duplicates.ts');
+      const text = output();
+
+      expect(text).toContain(`clientRecordId=<withheld ${ESCAPE_SEQUENCE_VALUE.length}-character value>`);
+      expect(text).toContain(`clientRecordId=<withheld ${EMAIL_VALUE.length}-character value>`);
+      expect(text).toContain('context=<withheld non-string value (object)>');
+      expect(text).toContain('MANUAL REVIEW (different clientRecordIds)');
+      expectNoSensitiveOutput(text);
+    });
+
+    it('rejects a malformed --limit without connecting', async () => {
+      const originalArgv = process.argv;
+      process.argv = [originalArgv[0], 'audit-neck-angle-duplicates.ts', '--limit=0'];
+      try {
+        vi.resetModules();
+        await SCRIPTS['audit-neck-angle-duplicates.ts']();
+        await vi.waitFor(() => expect(process.exitCode).toBe(1));
+      } finally {
+        process.argv = originalArgv;
+      }
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+    });
+
+    it('does not connect or echo the value when MONGODB_URI is not a MongoDB URI', async () => {
+      vi.stubEnv('MONGODB_URI', `https://ops-user:${DB_PASSWORD}@db.internal`);
+      vi.resetModules();
+      await SCRIPTS['audit-neck-angle-duplicates.ts']();
+      await vi.waitFor(() => expect(process.exitCode).toBe(1));
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(models.neckAngleRecord.aggregate).not.toHaveBeenCalled();
       expect(output()).toContain('No connection was attempted.');
       expectNoSensitiveOutput(output());
     });

@@ -1,7 +1,7 @@
 import { startOfDayUtc, endOfDayUtc, startOfWeekUtc, endOfWeekUtc } from '../goalCycle';
 import { Types } from 'mongoose';
 import { NeckAngleModel } from '../../models/NeckAngle';
-import { NeckAngleRecordModel } from '../../models/NeckAngleRecord';
+import { CLIENT_RECORD_ID_INDEX_NAME, NeckAngleRecordModel } from '../../models/NeckAngleRecord';
 import { SendAverageNeckAnglePushNotificationViewModel } from '../../viewmodels/PushNotificationViewModel';
 import { getCraniumVertebralAngleFromNeckAngle } from '../../utils/computations';
 import AppUser from '../../models/AppUser';
@@ -25,6 +25,32 @@ import { DailyAngleDataViewModel } from '../../viewmodels/DailyAngleData.viewmod
 import { GoalCycleReportViewModel } from '../../viewmodels/GoalCycleReport.viewmodel';
 import { WeeklyChartDataViewModel } from '../../viewmodels/WeeklyChartData.viewmodel';
 
+const DUPLICATE_KEY_ERROR_CODE = 11000;
+
+/**
+ * True only for a MongoDB duplicate-key error raised by the
+ * (appUserId, clientRecordId) idempotency index. Duplicates on any other
+ * index, and every other database error, return false so they still fail.
+ */
+export function isClientRecordIdDuplicateError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { code, message, keyPattern } = error as {
+    code?: unknown;
+    message?: unknown;
+    keyPattern?: unknown;
+  };
+  if (code !== DUPLICATE_KEY_ERROR_CODE) return false;
+
+  // "E11000 duplicate key error collection: <db>.<coll> index: <name> dup key: {...}"
+  const indexName = typeof message === 'string' ? /\bindex: (\S+) dup key\b/.exec(message)?.[1] : undefined;
+  if (indexName !== undefined) return indexName === CLIENT_RECORD_ID_INDEX_NAME;
+
+  // Fall back to the key pattern when the message does not name the index.
+  if (typeof keyPattern !== 'object' || keyPattern === null) return false;
+  const keys = Object.keys(keyPattern).sort();
+  return keys.length === 2 && keys[0] === 'appUserId' && keys[1] === 'clientRecordId';
+}
+
 export class NeckAngleService {
   static async postBatchNeckAngleRecordAsync(neckAngleModel: NeckAngleModel): Promise<boolean> {
     try {
@@ -41,6 +67,8 @@ export class NeckAngleService {
 
         const counter = (lastRecord?.counter ?? 0) + 1;
         const craniumVertebralAngle = getCraniumVertebralAngleFromNeckAngle(record.angle);
+        const clientRecordId =
+          typeof record.clientRecordId === 'string' ? record.clientRecordId : undefined;
 
         const neckAngleRecord = new NeckAngleRecordModel({
           appUserId: record.appUserId,
@@ -48,14 +76,26 @@ export class NeckAngleService {
           counter,
           dateTimeRecorded: new Date(record.dateTimeRecorded),
           angle: record.angle,
+          ...(clientRecordId !== undefined && { clientRecordId }),
+          ...(record.context !== undefined && { context: record.context }),
         });
 
-        await neckAngleRecord.save();
+        try {
+          await neckAngleRecord.save();
+        } catch (error) {
+          // NECK-01: a reading already stored under this clientRecordId is a
+          // retry whose earlier response was lost. It is not stored again and
+          // triggers no notification; only the embedded copy is made complete.
+          // Any other error, including a duplicate on another index, fails.
+          if (clientRecordId === undefined || !isClientRecordIdDuplicateError(error)) throw error;
+          logger.info('Neck-angle record already stored; skipping retried reading.', {
+            userId: record.appUserId,
+          });
+          await this.ensureEmbeddedCopyOfStoredRecord(record.appUserId, clientRecordId);
+          continue;
+        }
 
-        await AppUser.updateOne(
-          { _id: record.appUserId },
-          { $push: { neckAngleRecords: neckAngleRecord } }
-        );
+        await this.pushEmbeddedCopy(neckAngleRecord);
 
         const prompt = Number.isInteger(appUser.prompt) && appUser.prompt > 0
           ? appUser.prompt : NeckAngleService.defaultPrompt;
@@ -74,6 +114,35 @@ export class NeckAngleService {
       logger.error(error.message || 'Unhandled exception');
       throw error;
     }
+  }
+
+  /**
+   * Appends a record to AppUser.neckAngleRecords. A record with a
+   * clientRecordId is appended only if no embedded copy carries that ID; the
+   * filter and the push are one atomic update, so concurrent requests for the
+   * same reading cannot both append it. Legacy records without an ID keep the
+   * original unconditional append.
+   */
+  static async pushEmbeddedCopy(record: INeckAngleRecord): Promise<void> {
+    const filter =
+      typeof record.clientRecordId === 'string'
+        ? { _id: record.appUserId, 'neckAngleRecords.clientRecordId': { $ne: record.clientRecordId } }
+        : { _id: record.appUserId };
+    await AppUser.updateOne(filter, { $push: { neckAngleRecords: record } });
+  }
+
+  /**
+   * Retry path. If an earlier attempt stored the standalone record but failed
+   * before (or while) appending the embedded copy, append the stored record
+   * now, so the retry repairs it. A no-op when the copy is already there.
+   */
+  static async ensureEmbeddedCopyOfStoredRecord(
+    appUserId: string,
+    clientRecordId: string
+  ): Promise<void> {
+    const stored = await NeckAngleRecordModel.findOne({ appUserId, clientRecordId });
+    if (!stored) return;
+    await this.pushEmbeddedCopy(stored);
   }
 
   static readonly numberOfRecordPostBeforeSendingAverageNeckAngle: number = (() => {
