@@ -23,6 +23,7 @@ import {
 } from '../validation/schemas/backOfficeUser.schema';
 import { goalTurnOnSchema } from '../validation/schemas/goal.schema';
 import { neckAngleBatchSchema } from '../validation/schemas/neckAngle.schema';
+import { postureMonitoringSchema } from '../validation/schemas/postureMonitoring.schema';
 
 // Request-body schemas are derived from the same Joi schemas the controllers
 // validate against at runtime, so the docs can't drift from actual behavior.
@@ -104,6 +105,24 @@ const definition: swaggerJSDoc.OAS3Definition = {
       },
       GoalTurnOnRequest: fromJoi(goalTurnOnSchema),
       NeckAngleBatchRequest: fromJoi(neckAngleBatchSchema),
+      PostureMonitoringRequest: fromJoi(postureMonitoringSchema),
+      // Returned by GET and PUT /users/me/posture-monitoring.
+      PostureMonitoringPreferences: {
+        type: 'object',
+        required: ['postureMonitoringEnabled', 'timezone'],
+        properties: {
+          postureMonitoringEnabled: {
+            type: 'boolean',
+            description: 'Consent to hourly background posture sampling. false when never set.',
+          },
+          timezone: {
+            type: 'string',
+            nullable: true,
+            example: 'Africa/Lagos',
+            description: 'IANA time zone used for the 08:00–22:00 window; null when none is stored.',
+          },
+        },
+      },
       CreateBackofficeUserRequest: fromJoi(createBackofficeUserSchema),
       UpdateBackofficeProfileRequest: fromJoi(updateBackofficeProfileSchema),
       UpdateBackofficeAccessRequest: fromJoi(updateBackofficeAccessSchema),

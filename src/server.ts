@@ -11,10 +11,12 @@ import { startSubscriptionSyncJob } from './jobs/subscriptionSync.job';
 import { startPushReminderJobs } from './jobs/pushReminders.job';
 import { startGoalCycleSummaryJob } from './jobs/goalCycleSummary.job';
 import { startPushReceiptsJob } from './jobs/pushReceipts.job';
+import { startPostureWakeJob } from './jobs/postureWake.job';
 import { EmailUtils } from './utils/EmailService/emailutils';
 import AuthRateLimitBucket from './models/AuthRateLimitBucket';
 import OtpCode from './models/OtpCode';
 import { NeckAngleRecordModel } from './models/NeckAngleRecord';
+import { GoalCycleCompletionReport } from './models/GoalCycleCompletionReport';
 
 /** Docker's default stop grace period is 10s; exit before SIGKILL arrives. */
 const SHUTDOWN_TIMEOUT_MS = 8000;
@@ -25,6 +27,7 @@ function startBackgroundJobs(): void {
     startPushReminderJobs();
     startGoalCycleSummaryJob();
     startPushReceiptsJob();
+    startPostureWakeJob();
     if (process.env.REMINDER_JOB_ENABLED !== 'false') {
       runMonthlyReminderCatchUp()
         .then((result) => {
@@ -75,6 +78,9 @@ export async function startServer(): Promise<http.Server> {
   // NECK-01: the (appUserId, clientRecordId) unique index is what makes retried
   // neck-angle batches idempotent, so no request is served without it.
   await NeckAngleRecordModel.createIndexes();
+  // PUSH-01: the per-cycle claim index is what stops two instances sending the
+  // same goal report, so no job starts without it.
+  await GoalCycleCompletionReport.createIndexes();
   logger.info('MongoDB connected');
 
   const server = http.createServer(app);

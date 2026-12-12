@@ -72,6 +72,20 @@ describe('POST /neck-angle/records/batch validation (NECK-01)', () => {
     expect(sentRecords()[0].dateTimeRecorded).toEqual(new Date('2026-12-08T13:00:00.554Z'));
   });
 
+  it('accepts readings that arrive late, in a batch, after a background wake (PUSH-01)', async () => {
+    const takenAt = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString();
+
+    const { status } = await send({
+      neckAngleRecords: [
+        record({ clientRecordId: 'queued-1', dateTimeRecorded: takenAt(26) }),
+        record({ clientRecordId: 'queued-2', dateTimeRecorded: takenAt(1) }),
+      ],
+    });
+
+    expect(status).toBe(200);
+    expect(sentRecords()).toHaveLength(2);
+  });
+
   it('accepts a legacy record with neither clientRecordId nor context', async () => {
     const { status } = await send({
       neckAngleRecords: [{ angle: 35, dateTimeRecorded: '2026-12-08T13:00:00.554Z' }],

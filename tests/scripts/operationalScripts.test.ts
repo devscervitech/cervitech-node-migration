@@ -55,6 +55,7 @@ const SCRIPTS = {
   'report-reminder-runs.ts': () => import('../../scripts/report-reminder-runs'),
   'backfill-app-user-last-seen.ts': () => import('../../scripts/backfill-app-user-last-seen'),
   'audit-neck-angle-duplicates.ts': () => import('../../scripts/audit-neck-angle-duplicates'),
+  'audit-duplicate-push-tokens.ts': () => import('../../scripts/audit-duplicate-push-tokens'),
 };
 const MONGODB_URI = `mongodb://ops-user:${DB_PASSWORD}@db.internal:27017/cervitech?authSource=admin`;
 
@@ -69,6 +70,7 @@ const DATABASE_CLIENTS = [
   'scripts/report-reminder-runs.ts',
   'scripts/backfill-app-user-last-seen.ts',
   'scripts/audit-neck-angle-duplicates.ts',
+  'scripts/audit-duplicate-push-tokens.ts',
 ];
 
 function typescriptFiles(dir: string): string[] {
@@ -896,6 +898,198 @@ describe('operational scripts (test doubles, no database)', () => {
       expect(connectDatabase).not.toHaveBeenCalled();
       expect(models.neckAngleRecord.aggregate).not.toHaveBeenCalled();
       expect(output()).toContain('No connection was attempted.');
+      expectNoSensitiveOutput(output());
+    });
+  });
+
+  // PUSH-01: read-only report of push tokens stored on more than one account.
+  // Never prints a token and changes nothing.
+  describe('audit-duplicate-push-tokens', () => {
+    const LEAKED_TOKEN = 'ExponentPushToken[must-not-print]';
+    const OWNER_NEW = '64b7f0c2a1b2c3d4e5f60801';
+    const OWNER_OLD = '64b7f0c2a1b2c3d4e5f60802';
+    const OWNER_DELETED = '64b7f0c2a1b2c3d4e5f60803';
+    // Delivered: no holder opted out. Two goal-report holders (OWNER_OLD, and
+    // OWNER_NEW whose unset allowPushNotifications defaults to true); one
+    // posture-wake holder (OWNER_NEW needs a stored true for wakes).
+    const sharedDevice = {
+      // A real result has no _id (the pipeline projects it away); this one
+      // carries a token to prove the script would not print it regardless.
+      _id: LEAKED_TOKEN,
+      count: 3,
+      expoToken: true,
+      accounts: [
+        { userId: OWNER_OLD, deleted: false, allowPushNotifications: true, isGoalOn: true, postureMonitoringEnabled: true, timezone: 'Africa/Lagos', lastLoginDateTime: new Date('2026-10-01T09:00:00Z') },
+        { userId: OWNER_DELETED, deleted: true, allowPushNotifications: true, isGoalOn: true, lastLoginDateTime: new Date('2026-06-01T09:00:00Z') },
+        { userId: OWNER_NEW, isGoalOn: true, postureMonitoringEnabled: true, timezone: 'Africa/Lagos', lastLoginDateTime: new Date('2026-12-01T09:00:00Z') },
+      ],
+      latestGoals: [
+        { _id: OWNER_OLD, frequency: 'DAILY' },
+        { _id: OWNER_DELETED, frequency: 'DAILY' },
+        { _id: OWNER_NEW, frequency: 'WEEKLY' },
+      ],
+    };
+    // Suppressed: two goal-report holders, but a third holder opted out.
+    const optedOutDevice = {
+      count: 3,
+      expoToken: true,
+      accounts: [
+        { userId: '64b7f0c2a1b2c3d4e5f60806', allowPushNotifications: true, isGoalOn: true },
+        { userId: '64b7f0c2a1b2c3d4e5f60807', allowPushNotifications: true, isGoalOn: true },
+        { userId: '64b7f0c2a1b2c3d4e5f60808', allowPushNotifications: false, isGoalOn: false },
+      ],
+      latestGoals: [
+        { _id: '64b7f0c2a1b2c3d4e5f60806', frequency: 'DAILY' },
+        { _id: '64b7f0c2a1b2c3d4e5f60807', frequency: 'DAILY' },
+      ],
+    };
+    const legacyToken = {
+      count: 2,
+      expoToken: false,
+      accounts: [
+        { userId: '64b7f0c2a1b2c3d4e5f60804', allowPushNotifications: null },
+        { userId: '64b7f0c2a1b2c3d4e5f60805', allowPushNotifications: true },
+      ],
+      latestGoals: [],
+    };
+
+    beforeEach(() => {
+      models.appUser.aggregate.mockReset().mockResolvedValue([sharedDevice, optedOutDevice, legacyToken]);
+      models.appUser.countDocuments.mockReset().mockResolvedValue(40);
+      models.appUser.updateMany.mockReset();
+      models.appUser.bulkWrite.mockReset();
+    });
+
+    it('connects to cervitechdb with automatic collection and index creation disabled', async () => {
+      await runScript('audit-duplicate-push-tokens.ts');
+
+      expect(connectDatabase).toHaveBeenCalledWith(MONGODB_URI, { autoCreateCollectionsAndIndexes: false });
+      expect(output()).toContain('Target database: cervitechdb');
+      expect(process.exitCode ?? 0).toBe(0);
+    });
+
+    it('groups by token inside MongoDB and projects the token away', async () => {
+      await runScript('audit-duplicate-push-tokens.ts');
+
+      expect(models.appUser.countDocuments).toHaveBeenCalledWith({ fcmToken: { $type: 'string', $nin: [''] } });
+      const [pipeline] = models.appUser.aggregate.mock.calls[0] as [any[]];
+      expect(pipeline[0]).toEqual({ $match: { fcmToken: { $type: 'string', $nin: [''] } } });
+      expect(pipeline[1].$group._id).toBe('$fcmToken');
+      expect(pipeline[2]).toEqual({ $match: { count: { $gt: 1 } } });
+      expect(pipeline[3].$lookup).toMatchObject({ from: 'goals', localField: 'accounts.userId', foreignField: 'appUserId' });
+      const last = pipeline[pipeline.length - 1];
+      expect(last.$project._id).toBe(0);
+      expect(JSON.stringify(last.$project.accounts)).not.toContain('fcmToken');
+      expect(JSON.stringify(pipeline[1].$group.accounts)).not.toContain('fcmToken');
+      expect(pipeline.some((stage) => '$out' in stage || '$merge' in stage)).toBe(false);
+    });
+
+    it('prints driver outcomes and separate goal-report and posture-wake counts, and never a token', async () => {
+      await runScript('audit-duplicate-push-tokens.ts');
+      const text = output();
+
+      expect(text).toContain(
+        'Accounts with a token: 40; shared tokens: 3; accounts on shared tokens: 8; extra assignments: 5; largest group: 3'
+      );
+      expect(text).toContain(
+        'Driver outcome for shared tokens: delivered 1; suppressed by an opted-out holder 1; not Expo tokens 1; ' +
+          'held by a deleted account: 1'
+      );
+      expect(text).toContain(
+        'Goal-report duplicates: 1 delivered shared tokens with 2+ goal-report holders ' +
+          '(extra reports per concluded cycle: 1); 1 more would duplicate but are suppressed by an opt-out'
+      );
+      expect(text).toContain(
+        'Posture-wake duplicates: 0 delivered shared tokens with 2+ wake-eligible holders ' +
+          '(extra wake requests per shared daytime hour: 0)'
+      );
+      expect(text).toContain(
+        'Shared token 1: 3 accounts, driver sends to it; goal-report holders 2, posture-wake holders 1 (most recent login first)'
+      );
+      expect(text).toContain(
+        'Shared token 2: 3 accounts, driver skips it (a holder stored allowPushNotifications false); ' +
+          'goal-report holders 2, posture-wake holders 0'
+      );
+      expect(text).toContain('Shared token 3: 2 accounts, driver never sends to it (not an Expo token)');
+    });
+
+    it('lists holders most recent login first with stored values and per-producer eligibility', async () => {
+      await runScript('audit-duplicate-push-tokens.ts');
+      const text = output();
+
+      const newest = text.indexOf(`userId=${OWNER_NEW}`);
+      const older = text.indexOf(`userId=${OWNER_OLD}`);
+      const deleted = text.indexOf(`userId=${OWNER_DELETED} deleted=yes`);
+      expect(newest).toBeGreaterThan(-1);
+      expect(older).toBeGreaterThan(newest);
+      expect(deleted).toBeGreaterThan(older);
+      // Unset allowPushNotifications: goal reports use the schema default, wakes do not.
+      expect(text).toContain(
+        `userId=${OWNER_NEW} deleted=unset allowPush=unset goalOn=yes latestGoal=WEEKLY monitoring=yes ` +
+          'lastLogin=2026-12-01T09:00:00.000Z goalReport=yes postureWake=no'
+      );
+      expect(text).toContain(`userId=${OWNER_OLD} deleted=no allowPush=yes goalOn=yes latestGoal=DAILY`);
+      expect(text).toContain('goalReport=yes postureWake=yes');
+      expect(text).toContain(`userId=${OWNER_DELETED} deleted=yes`);
+      expect(text).toContain('allowPush=null goalOn=unset latestGoal=none');
+      expect(text).toContain('monitoring=unset');
+      expect(text).toContain('No token was changed.');
+      expect(text).toContain('Report complete: only read queries were issued; nothing was changed.');
+      expect(text).not.toContain('must-not-print');
+      expect(text).not.toContain('ExponentPushToken');
+      expectNoSensitiveOutput(text);
+    });
+
+    it('issues only read queries', async () => {
+      await runScript('audit-duplicate-push-tokens.ts');
+
+      expect(models.appUser.updateMany).not.toHaveBeenCalled();
+      expect(models.appUser.bulkWrite).not.toHaveBeenCalled();
+    });
+
+    it('reports when no token is shared', async () => {
+      models.appUser.aggregate.mockResolvedValue([]);
+
+      await runScript('audit-duplicate-push-tokens.ts');
+
+      expect(output()).toContain('shared tokens: 0;');
+      expect(output()).toContain('Report complete: no shared tokens found.');
+    });
+
+    it('limits detail with --limit while still counting every shared token', async () => {
+      await runScript('audit-duplicate-push-tokens.ts', ['--limit=1']);
+      const text = output();
+
+      expect(text).toContain('shared tokens: 3;');
+      expect(text).toContain('Goal-report duplicates: 1 ');
+      expect(text).toContain('Shared token 1:');
+      expect(text).not.toContain('Shared token 2:');
+      expect(text).toContain('Detail shown for 1 of 3 shared tokens; pass --limit=N to see more.');
+    });
+
+    it('rejects a malformed --limit without connecting', async () => {
+      const originalArgv = process.argv;
+      process.argv = [originalArgv[0], 'audit-duplicate-push-tokens.ts', '--limit=abc'];
+      try {
+        vi.resetModules();
+        await SCRIPTS['audit-duplicate-push-tokens.ts']();
+        await vi.waitFor(() => expect(process.exitCode).toBe(1));
+      } finally {
+        process.argv = originalArgv;
+      }
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+    });
+
+    it('does not connect or echo the value when MONGODB_URI is not a MongoDB URI', async () => {
+      vi.stubEnv('MONGODB_URI', `https://ops-user:${DB_PASSWORD}@db.internal`);
+      vi.resetModules();
+      await SCRIPTS['audit-duplicate-push-tokens.ts']();
+      await vi.waitFor(() => expect(process.exitCode).toBe(1));
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(models.appUser.aggregate).not.toHaveBeenCalled();
       expectNoSensitiveOutput(output());
     });
   });

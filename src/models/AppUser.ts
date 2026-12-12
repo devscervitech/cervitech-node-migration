@@ -34,6 +34,16 @@ export interface IAppUser extends IUser {
   lastGoalProgressSentAt?: Date;
   lastCheckInReminderSentAt?: Date;
   lastBadPostureAlertSentAt?: Date;
+  /**
+   * PUSH-01: consent to hourly background posture sampling (data-only wake
+   * pushes). Separate from allowPushNotifications, which is consent to
+   * visible notifications only.
+   */
+  postureMonitoringEnabled: boolean;
+  /** IANA time zone (e.g. "Africa/Lagos") that bounds wake requests to the user's daytime. */
+  timezone?: string;
+  /** Start of the last UTC hour slot a wake request was claimed for; the per-user/per-slot claim. */
+  lastPostureWakeSlotAt?: Date;
 }
 
 const AppUserSchema: Schema = new Schema<IAppUser>({
@@ -72,7 +82,20 @@ const AppUserSchema: Schema = new Schema<IAppUser>({
   lastGoalProgressSentAt: { type: Date },
   lastCheckInReminderSentAt: { type: Date },
   lastBadPostureAlertSentAt: { type: Date },
+  // Off unless the user turns it on; never inferred from allowPushNotifications.
+  postureMonitoringEnabled: { type: Boolean, default: false },
+  timezone: { type: String },
+  lastPostureWakeSlotAt: { type: Date },
 }, { timestamps: true });
+
+// The hourly wake job reads only monitoring users; index just those.
+AppUserSchema.index(
+  { postureMonitoringEnabled: 1 },
+  {
+    name: 'postureMonitoringEnabled_true',
+    partialFilterExpression: { postureMonitoringEnabled: true },
+  }
+);
 
 const AppUser = mongoose.models.AppUser || mongoose.model<IAppUser>('AppUser', AppUserSchema);
 

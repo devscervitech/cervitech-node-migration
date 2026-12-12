@@ -11,7 +11,7 @@ import { DateLibrary } from '../../utils/dateLibrary';
 import { Goal } from '../../models/Goal';
 import { GoalCycleCompletionReport } from '../../models/GoalCycleCompletionReport';
 import { PushNotificationDriver } from '../pushNotificationDriver';
-import { PushNotificationModelDTO } from '../../types/pushNotificationModel.types';
+import { PUSH_CHANNELS, PushNotificationModelDTO } from '../../types/pushNotificationModel.types';
 import { logger } from '../../utils/logger';
 import { UpdateUserRequest } from '../../types/user.types';
 import { AppUserViewModel, toAppUserViewModel } from '../../viewmodels/AppUser.viewmodel';
@@ -336,6 +336,7 @@ export class AppUserService {
         to: userFCMToken,
         title: 'Your set goal',
         body: `Hi, you scored ${goalCycleReport.complianceInPercentage}/100`,
+        channelId: PUSH_CHANNELS.POSTURE_ALERTS, // a goal report
       };
 
       await PushNotificationDriver.sendPushNotification(pushNotificationModel);

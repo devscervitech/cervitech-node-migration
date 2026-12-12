@@ -80,6 +80,8 @@ The app-user limits are: signup 5/hour; login 10/15 minutes; reset request 5/15 
 - PUT `/picture` — auth+role `APP_USER` — `UserController.updatePictureUrl` — body: `pictureUrl`
 - PUT `/toggle-push-notification` — auth+role `APP_USER` — `UserController.toggleAllowPushNotifications`
 - PUT `/fcm-token` — auth+role `APP_USER` — `UserController.updateFCMToken` — body: `fcmToken`
+- GET `/me/posture-monitoring` — auth+role `APP_USER`; returns `postureMonitoringEnabled` (false when never set) and `timezone` (null when none stored) (PUSH-01) — `UserController.getPostureMonitoring`
+- PUT `/me/posture-monitoring` — auth+role `APP_USER`; consent to hourly background posture sampling, 08:00–22:00 in the user's time zone (PUSH-01) — `UserController.updatePostureMonitoring` — body: `enabled`, `timezone` (IANA, required when enabling)
 - POST `/logout` — auth+role `APP_USER` — `AuthController.logout`
 - POST `/deletion-requests` — auth+role `APP_USER` — `UserController.deleteMyAccount`
 
