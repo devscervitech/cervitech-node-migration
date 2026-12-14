@@ -2,7 +2,7 @@ import cron from 'node-cron';
 import AppUser from '../models/AppUser';
 import { NeckAngleRecordModel } from '../models/NeckAngleRecord';
 import { PushNotificationDriver } from '../services/pushNotificationDriver';
-import { PushNotificationModelDTO } from '../types/pushNotificationModel.types';
+import { PUSH_CHANNELS, PushNotificationModelDTO } from '../types/pushNotificationModel.types';
 import { logger } from '../utils/logger';
 import { getLatestGoalsByUserIds } from '../services/goalLookup.service';
 import { isValidTargetedAverageNeckAngle } from '../services/goalCycle';
@@ -61,6 +61,7 @@ export const startGoalReminderJob = () => {
         to: u.fcmToken,
         title: 'Set a posture goal 🎯',
         body: "You haven't set a neck-angle goal yet — pick a target and we'll help you track it.",
+        channelId: PUSH_CHANNELS.REMINDERS,
         data: { type: 'goal_reminder' },
       }));
 
@@ -118,6 +119,7 @@ export const startCheckInReminderJob = () => {
           body: user.isGoalOn
             ? "You haven't logged a neck-angle check-in today — a quick check keeps your goal on track."
             : "It's been a while since your last neck-angle check. Open CerviTech for a 30-second check-in.",
+          channelId: PUSH_CHANNELS.REMINDERS,
           data: { type: 'checkin_reminder' },
         });
       }
@@ -198,6 +200,8 @@ export const startGoalProgressJob = () => {
           to: user.fcmToken,
           title: 'A little off target 🎯',
           body: `You're at ${avg}° right now — your goal is ${target}°. A quick chin tuck can help close the gap.`,
+          // A goal alert from live posture, not a scheduled nudge.
+          channelId: PUSH_CHANNELS.POSTURE_ALERTS,
           data: { type: 'goal_progress', avg, target },
         });
       }
@@ -259,6 +263,7 @@ export const startBadPostureAlertJob = () => {
           to: user.fcmToken,
           title: 'Neck check ⚠️',
           body: "Your posture's been slouchy the last hour — sit up, roll your shoulders back, and take a breather.",
+          channelId: PUSH_CHANNELS.POSTURE_ALERTS,
           data: { type: 'bad_posture_alert', avg },
         });
       }

@@ -1,5 +1,5 @@
 import { GOAL_FREQUENCY } from '../enums/goalFrequency';
-import { PushNotificationModelDTO } from '../types/pushNotificationModel.types';
+import { PUSH_CHANNELS, PushNotificationModelDTO } from '../types/pushNotificationModel.types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The app's neck-angle score is scaled to 90 degrees (also used by its
@@ -90,6 +90,7 @@ export function buildGoalCyclePushPayload(
     to: '',
     title: 'Your goal report 🎯',
     body: `You scored ${score}/100 ${period} — keep it up!`,
+    channelId: PUSH_CHANNELS.POSTURE_ALERTS,
     data: { type: 'goal_cycle_report', frequency },
   };
 }

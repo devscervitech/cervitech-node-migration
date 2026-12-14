@@ -4,7 +4,7 @@ import { Request, Response } from 'express';
 import { getApiResponseMessages, ApiResponseStatus } from '../utils/apiResponse';
 import { logger } from '../utils/logger';
 import { PushNotificationDriver } from '../services/pushNotificationDriver';
-import { PushNotificationModelDTO } from '../types/pushNotificationModel.types';
+import { PUSH_CHANNELS, PushNotificationModelDTO } from '../types/pushNotificationModel.types';
 import { JobScheduler } from '../services/JobScheduler';
 
 
@@ -19,10 +19,13 @@ export class FCMController {
     }
 
     try {
+      // Dev/test push, not a production category: filed under the
+      // lower-importance reminders channel.
       const model: PushNotificationModelDTO = {
         to: token,
         title: 'Test Push',
         body: 'Test push notification',
+        channelId: PUSH_CHANNELS.REMINDERS,
       };
       await PushNotificationDriver.sendPushNotification(model);
       res.status(200).json({ message: 'Push notification sent' });
@@ -49,7 +52,13 @@ export class FCMController {
       const title = 'Test Scheduler';
       const body = 'Scheduled test push notification';
       JobScheduler.addJob(jobId, cron, async () => {
-        await PushNotificationDriver.sendPushNotification({ to: token, title, body });
+        // Dev/test push: reminders channel, as above.
+        await PushNotificationDriver.sendPushNotification({
+          to: token,
+          title,
+          body,
+          channelId: PUSH_CHANNELS.REMINDERS,
+        });
       });
       res.status(200).json({ message: 'Scheduler started', cron, jobId });
     } catch (error) {
