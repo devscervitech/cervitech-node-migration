@@ -14,7 +14,7 @@ import { AuthService } from '../../src/services/auth.service';
 import { AuthValidation } from '../../src/validation/authValidation';
 import { HashUtil } from '../../src/utils/hash';
 import { verifyPasswordInput } from '../../src/utils/password.util';
-import { TokenUtil } from '../../src/utils/token.util';
+import { TokenUtil, TOKEN_VERSION_WRITE_GUARD } from '../../src/utils/token.util';
 import { MOBILE_CHANNEL } from '../../src/enums/mobileChannel';
 import {
   appUserChangePasswordSchema,
@@ -74,7 +74,7 @@ describe('app-user password policy and username lookup', () => {
   });
 
   it('uses the normalized login identifier from validation for the account lookup', async () => {
-    vi.spyOn(AppUser, 'findOne').mockImplementation((async () => null) as any);
+    vi.spyOn(AppUser, 'findOne').mockReturnValue({ lean: async () => null } as any);
 
     await AuthService.authenticatev1({
       emailOrUsername: ' ADA123 ',
@@ -160,7 +160,7 @@ describe('app-user password policy and username lookup', () => {
       (async () => ({ password: currentHash })) as any
     );
     const hash = vi.spyOn(HashUtil, 'hash');
-    const update = vi.spyOn(AppUser, 'findByIdAndUpdate');
+    const update = vi.spyOn(AppUser, 'updateOne');
 
     const result = await AuthService.changePassword('app-user-id', 'Current Pass1!', 'short');
 
@@ -175,8 +175,8 @@ describe('app-user password policy and username lookup', () => {
       (async () => ({ password: currentHash })) as any
     );
     const hash = vi.spyOn(HashUtil, 'hash').mockResolvedValue('replacement-hash');
-    const update = vi.spyOn(AppUser, 'findByIdAndUpdate').mockImplementation(
-      (async () => null) as any
+    const update = vi.spyOn(AppUser, 'updateOne').mockImplementation(
+      (async () => ({ matchedCount: 1, modifiedCount: 1 })) as any
     );
 
     const result = await AuthService.changePassword(
@@ -187,16 +187,18 @@ describe('app-user password policy and username lookup', () => {
 
     expect(result).toMatchObject({ success: true });
     expect(hash).toHaveBeenCalledWith('NewPass2!');
-    expect(update).toHaveBeenCalledWith('app-user-id', {
-      password: 'replacement-hash',
-    });
+    // SEC-29: one guarded write sets the hash and revokes existing sessions.
+    expect(update).toHaveBeenCalledWith(
+      { _id: 'app-user-id', ...TOKEN_VERSION_WRITE_GUARD },
+      { $set: { password: 'replacement-hash' }, $inc: { tokenVersion: 1 } }
+    );
   });
 
   it('does not hash or save a weak password during reset', async () => {
     vi.spyOn(TokenBlacklist, 'findOne').mockImplementation((async () => null) as any);
     vi.spyOn(TokenUtil, 'verifyToken').mockReturnValue({ userId: 'app-user-id' } as any);
     const hash = vi.spyOn(HashUtil, 'hash');
-    const update = vi.spyOn(AppUser, 'findByIdAndUpdate');
+    const update = vi.spyOn(AppUser, 'updateOne');
 
     await expect(
       AuthService.resetPassword({ token: 'reset-token', newPassword: 'short' })

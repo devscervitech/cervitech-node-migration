@@ -7,17 +7,9 @@ export interface IAppUser extends IUser {
   fcmToken: string;
   username: string;
   lastLoginDateTime: Date;
-  /**
-   * Last time the user was seen using the app: stamped on authenticated
-   * requests (throttled), at signup and at login. The reminder job's activity
-   * signal — lastLoginDateTime only records the last password entry, and the
-   * app restores sessions from a stored token without re-logging in.
-   */
   lastSeenAt?: Date;
   allowPushNotifications: boolean;
-  /** Email-channel opt-out for re-engagement mail; toggled off by the unsubscribe link. */
   allowReminderEmails: boolean;
-  /** Consecutive monthly reminder emails sent while dormant; reset to 0 when the user is next active (lastSeenAt stamp or login), capped by REMINDER_MAX_EMAILS. */
   reminderEmailCount: number;
   hasPaid: boolean;
   isGoalOn: boolean;
@@ -34,16 +26,10 @@ export interface IAppUser extends IUser {
   lastGoalProgressSentAt?: Date;
   lastCheckInReminderSentAt?: Date;
   lastBadPostureAlertSentAt?: Date;
-  /**
-   * PUSH-01: consent to hourly background posture sampling (data-only wake
-   * pushes). Separate from allowPushNotifications, which is consent to
-   * visible notifications only.
-   */
   postureMonitoringEnabled: boolean;
-  /** IANA time zone (e.g. "Africa/Lagos") that bounds wake requests to the user's daytime. */
   timezone?: string;
-  /** Start of the last UTC hour slot a wake request was claimed for; the per-user/per-slot claim. */
   lastPostureWakeSlotAt?: Date;
+  tokenVersion?: number;
 }
 
 const AppUserSchema: Schema = new Schema<IAppUser>({
@@ -86,6 +72,10 @@ const AppUserSchema: Schema = new Schema<IAppUser>({
   postureMonitoringEnabled: { type: Boolean, default: false },
   timezone: { type: String },
   lastPostureWakeSlotAt: { type: Date },
+  // SEC-29: incremented atomically by every password reset/change to revoke
+  // existing sessions. No default, on purpose: a default could be written back
+  // by an unrelated save() and undo a concurrent increment. Absent means 0.
+  tokenVersion: { type: Number, min: 0 },
 }, { timestamps: true });
 
 // The hourly wake job reads only monitoring users; index just those.
