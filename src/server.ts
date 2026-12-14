@@ -11,8 +11,12 @@ import { startSubscriptionSyncJob } from './jobs/subscriptionSync.job';
 import { startPushReminderJobs } from './jobs/pushReminders.job';
 import { startGoalCycleSummaryJob } from './jobs/goalCycleSummary.job';
 import { startPushReceiptsJob } from './jobs/pushReceipts.job';
+import { startPostureWakeJob } from './jobs/postureWake.job';
+import { EmailUtils } from './utils/EmailService/emailutils';
 import AuthRateLimitBucket from './models/AuthRateLimitBucket';
 import OtpCode from './models/OtpCode';
+import { NeckAngleRecordModel } from './models/NeckAngleRecord';
+import { GoalCycleCompletionReport } from './models/GoalCycleCompletionReport';
 
 /** Docker's default stop grace period is 10s; exit before SIGKILL arrives. */
 const SHUTDOWN_TIMEOUT_MS = 8000;
@@ -23,6 +27,7 @@ function startBackgroundJobs(): void {
     startPushReminderJobs();
     startGoalCycleSummaryJob();
     startPushReceiptsJob();
+    startPostureWakeJob();
     if (process.env.REMINDER_JOB_ENABLED !== 'false') {
       runMonthlyReminderCatchUp()
         .then((result) => {
@@ -70,11 +75,29 @@ export async function startServer(): Promise<http.Server> {
   // SEC-03: build the OTP realm/account isolation index whether or not
   // automatic index creation is enabled; startup fails if it cannot.
   await OtpCode.createIndexes();
+  // NECK-01: the (appUserId, clientRecordId) unique index is what makes retried
+  // neck-angle batches idempotent, so no request is served without it.
+  await NeckAngleRecordModel.createIndexes();
+  // PUSH-01: the per-cycle claim index is what stops two instances sending the
+  // same goal report, so no job starts without it.
+  await GoalCycleCompletionReport.createIndexes();
   logger.info('MongoDB connected');
 
   const server = http.createServer(app);
   await listen(server, port);
   logger.info(`Server running on port ${port}`);
+
+  // Email config is deferred to first send (so the API still boots without it),
+  // which means a missing ACS_CONNECTION_STRING or SENDER_EMAIL otherwise stays
+  // invisible until a welcome / reset / reminder email silently fails. Surface
+  // it once, at boot. Non-fatal by design — email is not required to serve.
+  const missingEmailConfig = EmailUtils.missingConfiguration();
+  if (missingEmailConfig.length > 0) {
+    logger.warn(
+      `Email delivery is not configured: ${missingEmailConfig.join(', ')} unset. ` +
+        'Welcome, password-reset and reminder emails will fail until these are set.'
+    );
+  }
 
   startBackgroundJobs();
   return server;

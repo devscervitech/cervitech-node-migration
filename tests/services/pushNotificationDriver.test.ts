@@ -31,6 +31,7 @@ vi.mock('../../src/models/PushNotificationLog', () => ({
 
 import { PushNotificationDriver } from '../../src/services/pushNotificationDriver';
 import { PushNotificationLog } from '../../src/models/PushNotificationLog';
+import type { DataOnlyPushDTO, PushNotificationModelDTO } from '../../src/types/pushNotificationModel.types';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -40,7 +41,15 @@ beforeEach(() => {
 });
 
 const validToken = 'ExponentPushToken[abc]';
-const pushTo = (to: string) => ({ to, title: 'T', body: 'B', data: { type: 'test_event' } });
+const pushTo = (to: string): PushNotificationModelDTO => ({
+  to,
+  title: 'T',
+  body: 'B',
+  channelId: 'reminders',
+  data: { type: 'test_event' },
+});
+const wake = (to: string): DataOnlyPushDTO => ({ to, data: { type: 'posture-sample-request' } });
+const PRESENTATION_FIELDS = ['title', 'subtitle', 'body', 'icon', 'sound', 'channelId', 'badge'];
 
 describe('PushNotificationDriver.getReceipts', () => {
   it('chunks lookups over Expo\u2019s 1000-id limit and merges the results', async () => {
@@ -85,7 +94,15 @@ describe('PushNotificationDriver.sendBatch', () => {
     expect(axiosPost).toHaveBeenCalledTimes(1);
     expect(axiosPost.mock.calls[0][0]).toBe('https://exp.host/--/api/v2/push/send');
     expect(axiosPost.mock.calls[0][1]).toEqual([
-      expect.objectContaining({ to: validToken, title: 'T', body: 'B', priority: 'high' }),
+      {
+        to: validToken,
+        sound: 'default',
+        title: 'T',
+        body: 'B',
+        channelId: 'reminders',
+        priority: 'high',
+        data: { type: 'test_event' },
+      },
     ]);
     expect(PushNotificationLog).toHaveBeenCalledWith({
       token: validToken,
@@ -220,5 +237,81 @@ describe('PushNotificationDriver.sendBatch', () => {
     await PushNotificationDriver.sendBatch(many);
 
     expect(notifyFailure).not.toHaveBeenCalled();
+  });
+
+  it.each(['posture-alerts', 'reminders'] as const)('sends the given channelId %s on a visible notification', async (channelId) => {
+    axiosPost.mockResolvedValue({ data: { data: [{ status: 'ok', id: 'ticket-1' }] } });
+
+    await PushNotificationDriver.sendBatch([{ ...pushTo(validToken), channelId }]);
+
+    expect(axiosPost.mock.calls[0][1][0].channelId).toBe(channelId);
+  });
+});
+
+// PUSH-01: a data-only push wakes the app's background task; any presentation
+// field would make Expo send a Notification Message that does not.
+describe('PushNotificationDriver.sendDataOnlyBatch', () => {
+  it('sends exactly to, data, priority high and ttl 300, with no presentation fields', async () => {
+    axiosPost.mockResolvedValue({ data: { data: [{ status: 'ok', id: 'ticket-w' }] } });
+
+    const result = await PushNotificationDriver.sendDataOnlyBatch([wake(validToken)]);
+
+    expect(result).toEqual({ delivered: [true], ticketIds: ['ticket-w'] });
+    expect(axiosPost.mock.calls[0][0]).toBe('https://exp.host/--/api/v2/push/send');
+    const [message] = axiosPost.mock.calls[0][1];
+    expect(message).toEqual({
+      to: validToken,
+      data: { type: 'posture-sample-request' },
+      priority: 'high',
+      ttl: 300,
+    });
+    expect(Object.keys(message).sort()).toEqual(['data', 'priority', 'to', 'ttl']);
+    for (const field of PRESENTATION_FIELDS) expect(message).not.toHaveProperty(field);
+    expect(Object.keys(message.data)).toEqual(['type']);
+  });
+
+  it('audits a data-only send by dataType without a title', async () => {
+    axiosPost.mockResolvedValue({ data: { data: [{ status: 'ok', id: 'ticket-w' }] } });
+
+    await PushNotificationDriver.sendDataOnlyBatch([wake(validToken)]);
+
+    expect(PushNotificationLog).toHaveBeenCalledWith({
+      token: validToken,
+      title: undefined,
+      dataType: 'posture-sample-request',
+      ticketId: 'ticket-w',
+      status: 'pending',
+      error: undefined,
+    });
+    expect(logSave).toHaveBeenCalledOnce();
+  });
+
+  it('clears a DeviceNotRegistered token, as for visible sends', async () => {
+    axiosPost.mockResolvedValue({
+      data: { data: [{ status: 'error', details: { error: 'DeviceNotRegistered' } }] },
+    });
+
+    const result = await PushNotificationDriver.sendDataOnlyBatch([wake(validToken)]);
+
+    expect(result.delivered).toEqual([false]);
+    expect(updateMany).toHaveBeenCalledWith({ fcmToken: validToken }, { $unset: { fcmToken: '' } });
+  });
+
+  it('skips non-Expo tokens and opted-out users without posting', async () => {
+    userFind.mockResolvedValue([{ fcmToken: validToken }]);
+
+    const result = await PushNotificationDriver.sendDataOnlyBatch([wake('not-a-token'), wake(validToken)]);
+
+    expect(axiosPost).not.toHaveBeenCalled();
+    expect(result.delivered).toEqual([false, true]);
+  });
+
+  it('does not retry a failed request', async () => {
+    axiosPost.mockRejectedValue(new Error('network down'));
+
+    const result = await PushNotificationDriver.sendDataOnlyBatch([wake(validToken)]);
+
+    expect(axiosPost).toHaveBeenCalledOnce();
+    expect(result.delivered).toEqual([false]);
   });
 });

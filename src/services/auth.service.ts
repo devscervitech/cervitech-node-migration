@@ -18,7 +18,13 @@ import {
   LogoutRequest,
   LogoutResponse,
 } from '../types/auth.types.js';
-import { TokenUtil } from '../utils/token.util.js';
+import {
+  TokenUtil,
+  TOKEN_VERSION_WRITE_GUARD,
+  passwordUpdateRevokingSessions,
+  sessionVersionForLogin,
+  tokenVersionSnapshotFilter,
+} from '../utils/token.util.js';
 import { MOBILE_CHANNEL } from '../enums/mobileChannel.js';
 import TokenBlacklist from '../models/TokenBlacklist.js';
 import AppUser from '../models/AppUser.js';
@@ -29,12 +35,21 @@ import { EmailUtils } from '../utils/EmailService/emailutils.js';
 import { AuthValidation } from '../validation/authValidation.js';
 import { getLatestGoal } from './goalLookup.service.js';
 import { toAppUserViewModel } from '../viewmodels/AppUser.viewmodel.js';
-import { normalizePassword, verifyPasswordInput } from '../utils/password.util.js';
+import {
+  normalizePassword,
+  performDummyPasswordVerification,
+  verifyPasswordInput,
+} from '../utils/password.util.js';
 import { passwordPolicySchema } from '../validation/schemas/auth.schema.js';
 
 function formatValidationError(error: { details: Array<{ message: string }> }): string {
   return error.details.map(({ message }) => message.replace(/\"/g, '')).join('; ');
 }
+
+// The reset controller returns err.message to the client, so a refused or
+// failed password write must surface only this text: never a database error,
+// which can name the account and its stored fields.
+const PASSWORD_RESET_FAILED = 'Password reset failed. Please request a new reset code.';
 
 function escapeRegExpLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -81,6 +96,7 @@ export class AuthService {
         pictureUrl: userData.pictureUrl || '',
         fcmToken: userData.fcmToken || '',
         lastLoginDateTime: new Date(),
+        lastSeenAt: new Date(),
         allowPushNotifications: true,
         hasPaid: false,
         isGoalOn: false,
@@ -97,11 +113,19 @@ export class AuthService {
       const userObj = createdUser.toObject();
       delete userObj.password;
 
-      let mailResp;
       try {
-        mailResp = await EmailUtils.sendSignupEmail(email, userData.username);
+        await EmailUtils.sendSignupEmail(email, userData.username);
       } catch (error) {
-        logger.warn('Signup email failed', { email, mailResp });
+        // Log the actual cause (EmailConfigurationError, an ACS rejection, a bad
+        // sender domain). The previous code logged `mailResp`, which is always
+        // undefined in this branch because the throwing assignment never
+        // completed — so every welcome-email failure produced the same empty
+        // warning. The send staying non-fatal to signup is intentional.
+        logger.warn('Signup email failed', {
+          email,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
       }
 
       return {
@@ -154,12 +178,22 @@ export class AuthService {
     }
     const newPassHash = await HashUtil.hash(passwordValidation.value);
 
-    await AppUser.findByIdAndUpdate(userId, { password: newPassHash });
+    // SEC-29: the password and the session version change in one write, which
+    // revokes every existing session, this one included. The guard refuses the
+    // write when the stored version is malformed; that surfaces as the
+    // controller's generic 500.
+    const result = await AppUser.updateOne(
+      { _id: userId, ...TOKEN_VERSION_WRITE_GUARD },
+      passwordUpdateRevokingSessions(newPassHash)
+    );
+    if (result.matchedCount === 0) throw new Error('Password change was not applied');
 
     return { success: true, message: 'Password change Successful' };
   }
 
-  static async sendPasswordResetToken({email}: PasswordResetTokenRequest): Promise<SendPasswordTokenResponse> {
+  static async sendPasswordResetToken({
+    email,
+  }: PasswordResetTokenRequest): Promise<SendPasswordTokenResponse> {
     const user = await AppUser.findOne({ email: email.toLowerCase().trim() });
     if (!user) {
       return { success: true, message: OtpService.genericMessage() };
@@ -183,7 +217,7 @@ export class AuthService {
     return { success: true, message: OtpService.genericMessage() };
   }
 
-  static async verifyResetOtp({email, otp}: VerifyOtpRequest): Promise<VerifyOtpResponse> {
+  static async verifyResetOtp({ email, otp }: VerifyOtpRequest): Promise<VerifyOtpResponse> {
     const user = await AppUser.findOne({ email: email.toLowerCase().trim() });
     if (!user) {
       return { success: false, message: 'Invalid or expired OTP' };
@@ -203,7 +237,10 @@ export class AuthService {
     return { success: true, message: 'OTP verified successfully', token };
   }
 
-  static async resetPassword({token, newPassword}: PasswordResetRequest): Promise<PasswordResetResponse> {
+  static async resetPassword({
+    token,
+    newPassword,
+  }: PasswordResetRequest): Promise<PasswordResetResponse> {
     const blacklisted = await TokenBlacklist.findOne({ token });
     if (blacklisted) throw new Error('This token has already been used or is invalid');
 
@@ -213,8 +250,23 @@ export class AuthService {
     if (passwordValidation.error) throw new Error(formatValidationError(passwordValidation.error));
 
     const hashed = await HashUtil.hash(passwordValidation.value);
-    const updated = await AppUser.findByIdAndUpdate(userId, { password: hashed });
-    if (!updated) throw new Error('User not found');
+
+    // SEC-29: one atomic write sets the password and revokes every existing
+    // session. Unmatched (unknown account, or a malformed stored version the
+    // guard refuses) and database failures all return the same generic error.
+    let matched = 0;
+    try {
+      const result = await AppUser.updateOne(
+        { _id: userId, ...TOKEN_VERSION_WRITE_GUARD },
+        passwordUpdateRevokingSessions(hashed)
+      );
+      matched = result.matchedCount;
+    } catch (error) {
+      logger.error('App password reset write failed', {
+        error: error instanceof Error ? error.name : 'Unknown error',
+      });
+    }
+    if (matched === 0) throw new Error(PASSWORD_RESET_FAILED);
 
     await revokeToken(token);
 
@@ -232,16 +284,33 @@ export class AuthService {
 
     const { emailOrUsername, password, mobileChannel } = validation.value;
 
-    const user = await AppUser.findOne({
+    // SEC-29: one raw read supplies both the password hash this login verifies
+    // and the session version it signs, so a reset that lands after this read
+    // leaves the login holding the old version and its token already revoked.
+    // The document is hydrated from that same snapshot for the login save.
+    const stored = await AppUser.findOne({
       $or: [{ email: emailOrUsername }, { username: emailOrUsername }],
-    });
+    }).lean<Record<string, unknown>>();
 
-    if (!user) {
+    const invalidCredentials: LoginResponseResult = {
+      success: false,
+      message: 'Invalid email/username or password.',
+    };
+
+    // Unknown, deleted and hash-less accounts do the same bcrypt work as a wrong
+    // password before failing, so response time does not reveal which accounts
+    // exist. Nothing account-specific is logged or returned.
+    if (!user || user.deleted || !user.password) {
+      await performDummyPasswordVerification(password, model.password);
+      return invalidCredentials;
+    if (!stored) {
       return {
         success: false,
         message: 'This account does not exist. Please check the email or username provided.',
       };
     }
+
+    const user = AppUser.hydrate(stored);
 
     if (user.deleted) {
       return {
@@ -250,20 +319,38 @@ export class AuthService {
       };
     }
 
+    const incorrectPassword = {
+      success: false,
+      message: 'An incorrect password provided. Please check password and try again.',
+    };
+
     const passwordCheck = await verifyPasswordInput(password, user.password, model.password);
-    if (!passwordCheck.isValid) {
-      return {
-        success: false,
-        message: 'An incorrect password provided. Please check password and try again.',
-      };
-    }
+    if (!passwordCheck.isValid) return invalidCredentials;
+    if (!passwordCheck.isValid) return incorrectPassword;
+
+    // Malformed stored version: no session is issued (controller's generic 500).
+    const tokenVersion = sessionVersionForLogin(stored.tokenVersion);
 
     if (passwordCheck.needsRehash) {
-      user.password = await HashUtil.hash(passwordCheck.normalizedPassword);
+      // Applies only while the verified hash and version are still stored. A
+      // reset or change since the read means the old password is no longer
+      // valid: refuse the login rather than restore the old credential.
+      const rehash = await AppUser.updateOne(
+        { _id: stored._id, password: stored.password, ...tokenVersionSnapshotFilter(stored.tokenVersion) },
+        { $set: { password: await HashUtil.hash(passwordCheck.normalizedPassword) } }
+      );
+      if (rehash.matchedCount === 0) return incorrectPassword;
     }
 
+    // The save below writes only the login fields set here; the password is
+    // never part of it, so a stale document cannot overwrite a reset.
     user.lastLoginDateTime = new Date();
+    // Signing in is activity too; keeps the reminder's activity signal current.
+    user.lastSeenAt = user.lastLoginDateTime;
     user.mobileChannel = mobileChannel;
+    // The user is back, so clear the dormancy-reminder cap — a future lapse
+    // starts counting from zero rather than staying permanently suppressed.
+    user.reminderEmailCount = 0;
 
     // validateModifiedOnly, because a plain save() re-validates every path on
     // the document: one stale field written by an older version of the app is
@@ -275,7 +362,7 @@ export class AuthService {
     // validated; untouched ones are left to the migration.
     await user.save({ validateModifiedOnly: true });
 
-    const token = TokenUtil.generateAppUserToken(user);
+    const token = TokenUtil.generateAppUserToken(user, tokenVersion);
 
     let currentTargetedAverageNeckAngle = 0;
     const lastSetGoal = await getLatestGoal(String(user._id));
@@ -335,12 +422,17 @@ export class AuthService {
     }
   }
 
+  /**
+   * B17: exact, index-backed equality on the normalized username. Usernames are
+   * stored trimmed and lowercased (signup, profile update and the AppUser
+   * model setters; legacy rows by scripts/migrate-app-user-identities.ts), so
+   * no case-insensitive $regex is needed. `$eq` keeps the value a literal even
+   * if a non-string ever reached this point.
+   */
   static async usernameAlreadyExists(username: string): Promise<boolean> {
     if (typeof username !== 'string') throw new TypeError('Username must be a string');
-    const normalizedUsername = username.toLowerCase().trim();
-    const exists = await AppUser.exists({
-      username: { $regex: new RegExp(`^${escapeRegExpLiteral(normalizedUsername)}$`, 'i') },
-    });
+    const normalizedUsername = username.trim().toLowerCase();
+    const exists = await AppUser.exists({ username: { $eq: normalizedUsername } });
     return !!exists;
   }
 

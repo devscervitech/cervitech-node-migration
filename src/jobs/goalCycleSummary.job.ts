@@ -6,7 +6,9 @@ import { logger } from '../utils/logger';
  * Concludes goal cycles whose calendar period has elapsed, records the
  * compliance scorecard, and sends the "Your goal report" push.
  * Runs daily at 08:00 UTC — before the 10:00 goal-not-set reminder, so the
- * scorecard lands first. Idempotent per goal via the nextCycleEndsAt marker.
+ * scorecard lands first. Every API instance runs it; a per-cycle claim (see
+ * runGoalCycleSummary) means each goal cycle is reported and pushed at most
+ * once however many instances run it at the same time.
  */
 export const startGoalCycleSummaryJob = () => {
   cron.schedule('0 8 * * *', async () => {

@@ -230,7 +230,14 @@ describe('route inventory', () => {
     [probeRoutes, 'public liveness probe'],
   ]);
   // Unauthenticated by design: the single-use deletion token in the path is the credential.
-  const PUBLIC = new Set(['users GET /me/deletion-requests/:token', 'users DELETE /me/deletion-requests/:token']);
+  const PUBLIC = new Set([
+    'users GET /me/deletion-requests/:token',
+    'users DELETE /me/deletion-requests/:token',
+    // Reminder-email unsubscribe: the signed token in the email link is the
+    // credential, so these carry no session auth (EMAIL-03).
+    'users GET /unsubscribe/:token',
+    'users POST /unsubscribe/:token',
+  ]);
   // Authenticated, any role: compute from the request only and read no stored user data.
   const ANY_ROLE = new Set(['neck-angle POST /weekly-averages', 'neck-angle GET /reports/current-day']);
   // Known unauthenticated test endpoints, removed by B6 (R6) and out of scope here.

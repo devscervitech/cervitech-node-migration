@@ -208,7 +208,11 @@ router.post("/verify-reset-otp", backofficeResetVerifyRateLimit, BackOfficeUserC
  *   post:
  *     tags: [BackOfficeUser]
  *     summary: Reset a back-office user's password using a reset token
- *     description: Requires a password_reset token scoped to BACKOFFICE_USER; tokens from other account types are rejected.
+ *     description: >-
+ *       Requires a password_reset token scoped to BACKOFFICE_USER; tokens from
+ *       other account types are rejected. On success, every existing back-office
+ *       session token for this account is invalidated (later requests with them
+ *       receive 401), and the reset token cannot be used again.
  *     requestBody:
  *       required: true
  *       content:
@@ -269,6 +273,10 @@ router.post("/logout", authenticateJWT, authorizeRole('BACKOFFICE_USER'), BackOf
  *   post:
  *     tags: [BackOfficeUser]
  *     summary: Change the authenticated back-office user's password
+ *     description: >-
+ *       On success, every existing back-office session token for this account
+ *       is invalidated, including the one used for this request. Later requests
+ *       with those tokens receive 401; sign in again with the new password.
  *     security:
  *       - bearerAuth: []
  *     requestBody:

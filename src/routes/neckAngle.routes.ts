@@ -14,18 +14,20 @@ const router = express.Router();
  *   post:
  *     tags: [NeckAngle]
  *     summary: Submit neck-angle records for the authenticated app user; body appUserId is ignored
+ *     description: >-
+ *       Idempotent per reading when clientRecordId is sent. clientRecordId is
+ *       scoped to the authenticated user: a record whose clientRecordId is
+ *       already stored for that user is skipped (not stored again, no
+ *       notification) and the request still returns 200, including when every
+ *       record in the batch is a retry. The same clientRecordId may be used by
+ *       different users. Records without clientRecordId (older app builds) are
+ *       always stored. context is stored as received.
  *     requestBody:
  *       required: true
  *       content:
  *         application/json:
  *           schema:
- *             type: object
- *             required: [neckAngleRecords]
- *             properties:
- *               neckAngleRecords:
- *                 type: array
- *                 items:
- *                   type: object
+ *             $ref: '#/components/schemas/NeckAngleBatchRequest'
  *     security:
  *       - bearerAuth: []
  *     responses:
@@ -34,9 +36,30 @@ const router = express.Router();
  *       403:
  *         description: Account role not permitted
  *       200:
- *         description: Records saved
+ *         description: Records saved, or already stored under their clientRecordId
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 statusCode:
+ *                   type: integer
+ *                   example: 200
+ *                 message:
+ *                   type: string
+ *                   example: Successful
+ *                 data:
+ *                   type: boolean
+ *                   example: true
  *       400:
- *         description: neckAngleRecords missing/invalid
+ *         description: >-
+ *           neckAngleRecords missing or empty, or a record is invalid (angle or
+ *           dateTimeRecorded missing, clientRecordId not a 1-128 character
+ *           string, or context not an allowed value)
+ *       500:
+ *         description: >-
+ *           Storage failed. Records stored before the failure are kept; resending
+ *           the same batch with the same clientRecordIds is safe.
  */
 router.post('/records/batch', authenticateJWT, authorizeRole('APP_USER'), NeckAngleController.postBatchNeckAngleRecords);
 

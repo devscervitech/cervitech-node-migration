@@ -107,4 +107,66 @@ describe('EmailUtils lazy ACS client', () => {
 
     await expect(EmailUtils.sendSignupEmail('a@example.com', 'a')).rejects.toThrow('ACS unavailable');
   });
+
+  it('sets List-Unsubscribe headers and renders the link for a reminder with an unsubscribe URL', async () => {
+    vi.stubEnv('ACS_CONNECTION_STRING', VALID);
+    vi.stubEnv('SENDER_EMAIL', 'noreply@example.com');
+    const { EmailUtils } = await loadEmailUtils();
+    const url = 'https://api.cervitech.test/api/v1/users/unsubscribe/TOK123';
+
+    await EmailUtils.sendReminderEmail('user@example.com', 'user', url);
+
+    expect(h.beginSend).toHaveBeenCalledTimes(1);
+    const msg = h.beginSend.mock.calls[0][0];
+    expect(msg.headers).toEqual({
+      'List-Unsubscribe': `<${url}>`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+    });
+    expect(msg.content.subject).toBe('We Miss You at CerviTech!');
+    expect(msg.content.html).toContain(url); // the visible unsubscribe link, too
+  });
+
+  it('omits List-Unsubscribe headers when a reminder has no unsubscribe URL', async () => {
+    vi.stubEnv('ACS_CONNECTION_STRING', VALID);
+    vi.stubEnv('SENDER_EMAIL', 'noreply@example.com');
+    const { EmailUtils } = await loadEmailUtils();
+
+    await EmailUtils.sendReminderEmail('user@example.com', 'user');
+
+    const msg = h.beginSend.mock.calls[0][0];
+    expect(msg.headers).toBeUndefined();
+  });
+});
+
+describe('EmailUtils.missingConfiguration', () => {
+  it('names both settings when neither is set', async () => {
+    const { EmailUtils } = await loadEmailUtils();
+    expect(EmailUtils.missingConfiguration({})).toEqual(['ACS_CONNECTION_STRING', 'SENDER_EMAIL']);
+  });
+
+  it('treats a blank or whitespace value as unset', async () => {
+    const { EmailUtils } = await loadEmailUtils();
+    expect(EmailUtils.missingConfiguration({ ACS_CONNECTION_STRING: '   ', SENDER_EMAIL: '' })).toEqual([
+      'ACS_CONNECTION_STRING',
+      'SENDER_EMAIL',
+    ]);
+  });
+
+  it('names only the missing one', async () => {
+    const { EmailUtils } = await loadEmailUtils();
+    expect(EmailUtils.missingConfiguration({ ACS_CONNECTION_STRING: VALID })).toEqual(['SENDER_EMAIL']);
+    expect(EmailUtils.missingConfiguration({ SENDER_EMAIL: 'noreply@example.com' })).toEqual([
+      'ACS_CONNECTION_STRING',
+    ]);
+  });
+
+  it('returns an empty array when both are set, and never exposes the values', async () => {
+    const { EmailUtils } = await loadEmailUtils();
+    const missing = EmailUtils.missingConfiguration({
+      ACS_CONNECTION_STRING: VALID,
+      SENDER_EMAIL: 'noreply@example.com',
+    });
+    expect(missing).toEqual([]);
+    expect(missing.join(',')).not.toContain('accesskey');
+  });
 });

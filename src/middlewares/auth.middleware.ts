@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { TokenUtil, isUserTokenRole, InvalidTokenError } from "../utils/token.util";
 import TokenBlacklist from "../models/TokenBlacklist";
 import type { BackofficeAccessLevel } from "../enums/backofficeAccessLevel";
+import { isLastSeenStale, recordAppUserActivity } from "../services/appUserServices/activity.service";
 
 export interface AuthenticatedRequest extends Request {
   user?: {
@@ -88,6 +89,12 @@ export const authenticateJWT = async (
     if (account.role === "BACKOFFICE_USER") {
       req.user.accessLevel = account.accessLevel;
       req.user.readOnly = account.readOnly;
+    } else if (isLastSeenStale(account.lastSeenAt)) {
+      // Activity signal for the monthly reminder: the app restores sessions from
+      // a stored token and never re-calls /auth/login, so lastLoginDateTime alone
+      // marks daily users as dormant. Throttled (at most once an hour) and
+      // fire-and-forget — it never delays or fails the request.
+      void recordAppUserActivity(account.userId);
     }
 
     next();

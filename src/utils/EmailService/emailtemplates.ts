@@ -563,7 +563,11 @@ export const EmailTemplates = {
 </html>`;
   },
 
-  reminder: (username: string) => {
+  reminder: (username: string, unsubscribeUrl?: string) => {
+    // A real, per-recipient unsubscribe link when supplied (see
+    // EmailUtils.sendReminderEmail / monthlyReminder.job.ts). Falls back to the
+    // marketing site only when no token is available, so the markup never breaks.
+    const unsubscribeHref = unsubscribeUrl ?? 'https://cervitech.com.ng';
     return `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html dir="ltr" lang="en">
   <head>
@@ -713,7 +717,7 @@ export const EmailTemplates = {
                               style="font-size:14px;line-height:22px;color:rgb(107,114,128);margin-bottom:0px;margin:0px;margin-top:0px;margin-left:0px;margin-right:0px">
                               If you no longer wish to receive these emails,<!-- -->
                               <a
-                                href="#"
+                                href="${unsubscribeHref}"
                                 style="color:rgb(148,59,253);text-decoration-line:underline"
                                 target="_blank"
                                 >unsubscribe</a

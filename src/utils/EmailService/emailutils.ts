@@ -43,6 +43,20 @@ export class EmailUtils {
     return EmailUtils.client;
   }
 
+  /**
+   * Email settings that are unset, named only — never their values. An empty
+   * array means email is configured. Used for a startup warning so an
+   * unconfigured mailer is visible at boot, instead of only surfacing when the
+   * first welcome / reset / reminder email fails. Reads env without building a
+   * client, so it never throws.
+   */
+  static missingConfiguration(env: NodeJS.ProcessEnv = process.env): string[] {
+    const missing: string[] = [];
+    if (!env.ACS_CONNECTION_STRING?.trim()) missing.push('ACS_CONNECTION_STRING');
+    if (!env.SENDER_EMAIL?.trim()) missing.push('SENDER_EMAIL');
+    return missing;
+  }
+
   private static getSender(): string {
     const sender = process.env.SENDER_EMAIL?.trim();
     if (!sender) {
@@ -51,12 +65,18 @@ export class EmailUtils {
     return sender;
   }
 
-  private static async sendEmail(to: string, subject: string, html: string) {
+  private static async sendEmail(
+    to: string,
+    subject: string,
+    html: string,
+    headers?: Record<string, string>
+  ) {
     try {
       const message = {
         senderAddress: EmailUtils.getSender(),
         content: { subject, html },
         recipients: { to: [{ address: to }] },
+        ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
       };
 
       const poller = await EmailUtils.getClient().beginSend(message);
@@ -79,9 +99,23 @@ export class EmailUtils {
     return await EmailUtils.sendEmail(to, "Your CerviTech Password Reset Code", html);
   }
 
-  static async sendReminderEmail(to: string, username: string) {
-    const html = EmailTemplates.reminder(username);
-    return await EmailUtils.sendEmail(to, "We Miss You at CerviTech!", html);
+  /**
+   * Re-engagement ("We Miss You") email. This is marketing-class mail, so when
+   * an unsubscribe URL is supplied it both renders a visible unsubscribe link
+   * and sets the RFC 2369 / RFC 8058 `List-Unsubscribe` headers, giving the
+   * recipient a one-click opt-out in their mail client and protecting the
+   * sender domain's reputation.
+   */
+  static async sendReminderEmail(to: string, username: string, unsubscribeUrl?: string) {
+    const html = EmailTemplates.reminder(username, unsubscribeUrl);
+    const headers = unsubscribeUrl
+      ? {
+          'List-Unsubscribe': `<${unsubscribeUrl}>`,
+          // RFC 8058: lets a supporting client POST the above URL for one-click unsubscribe.
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+      : undefined;
+    return await EmailUtils.sendEmail(to, "We Miss You at CerviTech!", html, headers);
   }
 
   static async sendAccountDeletionRequest(to: string, username: string, token: string) {

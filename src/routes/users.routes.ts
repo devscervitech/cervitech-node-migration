@@ -82,9 +82,73 @@ router.get('/', authenticateJWT, authorizeRole('BACKOFFICE_USER'), UserControlle
  *             schema:
  *               $ref: '#/components/schemas/ApiErrorResponse'
  */
-router.get('/response-rate', authenticateJWT, authorizeRole('BACKOFFICE_USER'), UserController.getResponseRate);
+router.get(
+  '/response-rate',
+  authenticateJWT,
+  authorizeRole('BACKOFFICE_USER'),
+  UserController.getResponseRate
+);
 
-
+/**
+ * @openapi
+ * /users/unsubscribe/{token}:
+ *   get:
+ *     tags: [User]
+ *     summary: Unsubscribe from reminder emails via a link (no sign-in)
+ *     description: >
+ *       Opt out of the monthly re-engagement ("We Miss You") email. The token
+ *       is a durable, signed value embedded in the email's unsubscribe link, so
+ *       no session is required. Idempotent. Returns an HTML confirmation page
+ *       for a browser click; see the POST form for one-click (RFC 8058) clients.
+ *       Does not affect transactional email (password reset, account notices).
+ *     parameters:
+ *       - in: path
+ *         name: token
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Unsubscribed; HTML confirmation page
+ *         content:
+ *           text/html:
+ *             schema:
+ *               type: string
+ *       400:
+ *         description: Token missing, invalid, or expired
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *   post:
+ *     tags: [User]
+ *     summary: One-click unsubscribe from reminder emails (RFC 8058)
+ *     description: >
+ *       Target of the `List-Unsubscribe` / `List-Unsubscribe-Post` headers on
+ *       the reminder email. A mail provider POSTs here to opt the recipient out.
+ *       No sign-in; the path token is the credential. Idempotent.
+ *     parameters:
+ *       - in: path
+ *         name: token
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Unsubscribed
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiSuccessResponse'
+ *       400:
+ *         description: Token missing, invalid, or expired
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ */
+router.get('/unsubscribe/:token', UserController.unsubscribeReminderEmailsPage);
+router.post('/unsubscribe/:token', UserController.unsubscribeReminderEmailsOneClick);
 
 // ---------------------------------------------------------------------------
 // ORDERING IS LOAD-BEARING: every literal /users/<word> route must be
@@ -175,7 +239,12 @@ router.get('/me', authenticateJWT, authorizeRole('APP_USER'), UserController.get
  *       404:
  *         description: User not found
  */
-router.get('/:id', authenticateJWT, authorizeRole('BACKOFFICE_USER'), UserController.fetch_user_profile);
+router.get(
+  '/:id',
+  authenticateJWT,
+  authorizeRole('BACKOFFICE_USER'),
+  UserController.fetch_user_profile
+);
 
 // -------------------------
 // Back office (admin)
@@ -246,6 +315,11 @@ router.delete(
  *   put:
  *     tags: [User]
  *     summary: Update the authenticated user's profile
+ *     description: Email and username are trimmed and lowercased before saving.
+ *       PascalCase field names (Email, FirstName, LastName, Username, Telephone)
+ *       are accepted for legacy clients. Legacy Id, id and _id body keys are
+ *       ignored; the account updated is always the token's subject. Any other
+ *       unknown field is rejected with 400.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -253,19 +327,7 @@ router.delete(
  *       content:
  *         application/json:
  *           schema:
- *             type: object
- *             properties:
- *               email:
- *                 type: string
- *                 format: email
- *               firstName:
- *                 type: string
- *               lastName:
- *                 type: string
- *               username:
- *                 type: string
- *               telephone:
- *                 type: string
+ *             $ref: '#/components/schemas/AppUserProfileUpdateRequest'
  *     responses:
  *       200:
  *         description: Profile updated
@@ -274,7 +336,20 @@ router.delete(
  *             schema:
  *               $ref: '#/components/schemas/ApiSuccessResponse'
  *       400:
- *         description: Update failed
+ *         description: Invalid profile update (empty body, unknown field, or a value
+ *           failing validation), or the account cannot be retrieved
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       409:
+ *         description: Email or username is already in use
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       500:
+ *         description: Unexpected failure while saving the profile
  *         content:
  *           application/json:
  *             schema:
@@ -331,7 +406,12 @@ router.put('/me', authenticateJWT, authorizeRole('APP_USER'), UserController.upd
  *       403:
  *         description: Authenticated app-user token required
  */
-router.put('/me/picture', authenticateJWT, authorizeRole('APP_USER'), UserController.updatePictureUrl);
+router.put(
+  '/me/picture',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.updatePictureUrl
+);
 
 /**
  * @openapi
@@ -429,7 +509,111 @@ router.put(
  *       403:
  *         description: Authenticated app-user token required
  */
-router.put('/me/fcm-token', authenticateJWT, authorizeRole('APP_USER'), UserController.updateFCMToken);
+router.put(
+  '/me/fcm-token',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.updateFCMToken
+);
+
+/**
+ * @openapi
+ * /users/me/posture-monitoring:
+ *   get:
+ *     tags: [User]
+ *     summary: Get the authenticated user's posture-monitoring consent and time zone
+ *     description: >-
+ *       Returns the stored preferences so the app can restore its setting after
+ *       a reinstall or on another device. A user who never set them gets
+ *       postureMonitoringEnabled false and timezone null.
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Preferences retrieved
+ *         content:
+ *           application/json:
+ *             schema:
+ *               allOf:
+ *                 - $ref: '#/components/schemas/ApiSuccessResponse'
+ *                 - type: object
+ *                   properties:
+ *                     data:
+ *                       $ref: '#/components/schemas/PostureMonitoringPreferences'
+ *       401:
+ *         description: Not authenticated
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       403:
+ *         description: Authenticated app-user token required
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       404:
+ *         description: User not found or account deleted
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *   put:
+ *     tags: [User]
+ *     summary: Turn background posture monitoring on or off for the authenticated user
+ *     description: >-
+ *       While enabled, the backend sends a data-only wake request to the user's
+ *       device once an hour between 08:00 and 22:00 in the given time zone, so
+ *       the app can take a posture reading. Wake requests also require push
+ *       notifications to be allowed and a registered Expo push token. This is
+ *       separate consent from allowPushNotifications and is off by default.
+ *       Enabling requires an IANA time zone. Disabling needs no time zone and
+ *       stops wake requests from the next hourly run.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             $ref: '#/components/schemas/PostureMonitoringRequest'
+ *     responses:
+ *       200:
+ *         description: Preferences saved
+ *         content:
+ *           application/json:
+ *             schema:
+ *               allOf:
+ *                 - $ref: '#/components/schemas/ApiSuccessResponse'
+ *                 - type: object
+ *                   properties:
+ *                     data:
+ *                       $ref: '#/components/schemas/PostureMonitoringPreferences'
+ *       400:
+ *         description: enabled missing or not a boolean, timezone missing while enabling, or timezone not an IANA time zone
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiErrorResponse'
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Authenticated app-user token required
+ *       404:
+ *         description: User not found
+ */
+router.get(
+  '/me/posture-monitoring',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.getPostureMonitoring
+);
+router.put(
+  '/me/posture-monitoring',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.updatePostureMonitoring
+);
 
 /**
  * @openapi
@@ -457,7 +641,12 @@ router.put('/me/fcm-token', authenticateJWT, authorizeRole('APP_USER'), UserCont
  *       403:
  *         description: Authenticated app-user token required
  */
-router.post('/me/deletion-requests', authenticateJWT, authorizeRole('APP_USER'), UserController.deleteMyAccount);
+router.post(
+  '/me/deletion-requests',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.deleteMyAccount
+);
 
 /**
  * @openapi
