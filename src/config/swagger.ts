@@ -6,6 +6,7 @@ import {
   loginSchema,
   logoutSchema,
   appUserChangePasswordSchema,
+  appUserProfileUpdateSchema,
   appUserResetPasswordSchema,
   appUserResetRequestSchema,
   appUserVerifyResetOtpSchema,
@@ -54,6 +55,7 @@ const definition: swaggerJSDoc.OAS3Definition = {
       LoginRequest: fromJoi(loginSchema),
       LogoutRequest: fromJoi(logoutSchema),
       AppUserChangePasswordRequest: fromJoi(appUserChangePasswordSchema),
+      AppUserProfileUpdateRequest: fromJoi(appUserProfileUpdateSchema),
       AppUserResetPasswordRequest: fromJoi(appUserResetPasswordSchema),
       AppUserResetRequest: fromJoi(appUserResetRequestSchema),
       AppUserVerifyResetOtpRequest: fromJoi(appUserVerifyResetOtpSchema),
@@ -91,7 +93,8 @@ const definition: swaggerJSDoc.OAS3Definition = {
           basePlanId: {
             type: 'string',
             example: 'cervitech-123',
-            description: 'Base-plan ID submitted as subscriptionId and verified on the same line item.',
+            description:
+              'Base-plan ID submitted as subscriptionId and verified on the same line item.',
           },
           expiryTime: { type: 'string', format: 'date-time', nullable: true },
         },
@@ -185,9 +188,7 @@ const options: swaggerJSDoc.Options = {
   definition,
   // Read only the route tree used by this runtime. Scanning both made stale
   // compiled routes reappear in docs while development tests loaded src.
-  apis: process.env.NODE_ENV === 'production'
-    ? ['./dist/routes/*.js']
-    : ['./src/routes/*.ts'],
+  apis: process.env.NODE_ENV === 'production' ? ['./dist/routes/*.js'] : ['./src/routes/*.ts'],
 };
 
 export const swaggerSpec = swaggerJSDoc(options);

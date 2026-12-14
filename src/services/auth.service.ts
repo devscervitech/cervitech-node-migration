@@ -35,7 +35,11 @@ import { EmailUtils } from '../utils/EmailService/emailutils.js';
 import { AuthValidation } from '../validation/authValidation.js';
 import { getLatestGoal } from './goalLookup.service.js';
 import { toAppUserViewModel } from '../viewmodels/AppUser.viewmodel.js';
-import { normalizePassword, verifyPasswordInput } from '../utils/password.util.js';
+import {
+  normalizePassword,
+  performDummyPasswordVerification,
+  verifyPasswordInput,
+} from '../utils/password.util.js';
 import { passwordPolicySchema } from '../validation/schemas/auth.schema.js';
 
 function formatValidationError(error: { details: Array<{ message: string }> }): string {
@@ -187,7 +191,9 @@ export class AuthService {
     return { success: true, message: 'Password change Successful' };
   }
 
-  static async sendPasswordResetToken({email}: PasswordResetTokenRequest): Promise<SendPasswordTokenResponse> {
+  static async sendPasswordResetToken({
+    email,
+  }: PasswordResetTokenRequest): Promise<SendPasswordTokenResponse> {
     const user = await AppUser.findOne({ email: email.toLowerCase().trim() });
     if (!user) {
       return { success: true, message: OtpService.genericMessage() };
@@ -211,7 +217,7 @@ export class AuthService {
     return { success: true, message: OtpService.genericMessage() };
   }
 
-  static async verifyResetOtp({email, otp}: VerifyOtpRequest): Promise<VerifyOtpResponse> {
+  static async verifyResetOtp({ email, otp }: VerifyOtpRequest): Promise<VerifyOtpResponse> {
     const user = await AppUser.findOne({ email: email.toLowerCase().trim() });
     if (!user) {
       return { success: false, message: 'Invalid or expired OTP' };
@@ -231,7 +237,10 @@ export class AuthService {
     return { success: true, message: 'OTP verified successfully', token };
   }
 
-  static async resetPassword({token, newPassword}: PasswordResetRequest): Promise<PasswordResetResponse> {
+  static async resetPassword({
+    token,
+    newPassword,
+  }: PasswordResetRequest): Promise<PasswordResetResponse> {
     const blacklisted = await TokenBlacklist.findOne({ token });
     if (blacklisted) throw new Error('This token has already been used or is invalid');
 
@@ -283,6 +292,17 @@ export class AuthService {
       $or: [{ email: emailOrUsername }, { username: emailOrUsername }],
     }).lean<Record<string, unknown>>();
 
+    const invalidCredentials: LoginResponseResult = {
+      success: false,
+      message: 'Invalid email/username or password.',
+    };
+
+    // Unknown, deleted and hash-less accounts do the same bcrypt work as a wrong
+    // password before failing, so response time does not reveal which accounts
+    // exist. Nothing account-specific is logged or returned.
+    if (!user || user.deleted || !user.password) {
+      await performDummyPasswordVerification(password, model.password);
+      return invalidCredentials;
     if (!stored) {
       return {
         success: false,
@@ -305,6 +325,7 @@ export class AuthService {
     };
 
     const passwordCheck = await verifyPasswordInput(password, user.password, model.password);
+    if (!passwordCheck.isValid) return invalidCredentials;
     if (!passwordCheck.isValid) return incorrectPassword;
 
     // Malformed stored version: no session is issued (controller's generic 500).
@@ -401,12 +422,17 @@ export class AuthService {
     }
   }
 
+  /**
+   * B17: exact, index-backed equality on the normalized username. Usernames are
+   * stored trimmed and lowercased (signup, profile update and the AppUser
+   * model setters; legacy rows by scripts/migrate-app-user-identities.ts), so
+   * no case-insensitive $regex is needed. `$eq` keeps the value a literal even
+   * if a non-string ever reached this point.
+   */
   static async usernameAlreadyExists(username: string): Promise<boolean> {
     if (typeof username !== 'string') throw new TypeError('Username must be a string');
-    const normalizedUsername = username.toLowerCase().trim();
-    const exists = await AppUser.exists({
-      username: { $regex: new RegExp(`^${escapeRegExpLiteral(normalizedUsername)}$`, 'i') },
-    });
+    const normalizedUsername = username.trim().toLowerCase();
+    const exists = await AppUser.exists({ username: { $eq: normalizedUsername } });
     return !!exists;
   }
 
