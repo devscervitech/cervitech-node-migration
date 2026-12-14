@@ -300,38 +300,31 @@ export class AuthService {
     // Unknown, deleted and hash-less accounts do the same bcrypt work as a wrong
     // password before failing, so response time does not reveal which accounts
     // exist. Nothing account-specific is logged or returned.
-    if (!user || user.deleted || !user.password) {
+    // Tested on the raw snapshot, before hydrating: an unknown account must do
+    // the same work as a known one, and hydrate() on a missing document is not
+    // an option anyway.
+    if (!stored || stored.deleted || !stored.password) {
       await performDummyPasswordVerification(password, model.password);
       return invalidCredentials;
-    if (!stored) {
-      return {
-        success: false,
-        message: 'This account does not exist. Please check the email or username provided.',
-      };
     }
 
     const user = AppUser.hydrate(stored);
 
-    if (user.deleted) {
-      return {
-        success: false,
-        message: 'This account has been deleted. Please contact support if you believe this is an error.',
-      };
-    }
-
-    const incorrectPassword = {
-      success: false,
-      message: 'An incorrect password provided. Please check password and try again.',
-    };
-
     const passwordCheck = await verifyPasswordInput(password, user.password, model.password);
     if (!passwordCheck.isValid) return invalidCredentials;
-    if (!passwordCheck.isValid) return incorrectPassword;
 
     // Malformed stored version: no session is issued (controller's generic 500).
     const tokenVersion = sessionVersionForLogin(stored.tokenVersion);
 
     if (passwordCheck.needsRehash) {
+      // This branch is reachable only once the password has already verified,
+      // so a more specific message leaks nothing an attacker does not already
+      // know -- unlike the failures above, which must stay indistinguishable.
+      const incorrectPassword: LoginResponseResult = {
+        success: false,
+        message: 'An incorrect password provided. Please check password and try again.',
+      };
+
       // Applies only while the verified hash and version are still stored. A
       // reset or change since the read means the old password is no longer
       // valid: refuse the login rather than restore the old credential.

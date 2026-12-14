@@ -69,25 +69,17 @@ const AppUserSchema: Schema = new Schema<IAppUser>(
     lastGoalProgressSentAt: { type: Date },
     lastCheckInReminderSentAt: { type: Date },
     lastBadPostureAlertSentAt: { type: Date },
+    // Off unless the user turns it on; never inferred from allowPushNotifications.
+    postureMonitoringEnabled: { type: Boolean, default: false },
+    timezone: { type: String },
+    lastPostureWakeSlotAt: { type: Date },
+    // SEC-29: incremented atomically by every password reset/change to revoke
+    // existing sessions. No default, on purpose: a default could be written back
+    // by an unrelated save() and undo a concurrent increment. Absent means 0.
+    tokenVersion: { type: Number, min: 0 },
   },
   { timestamps: true }
 );
-  prompt: { type: Number, default: 5, min: 1 },
-  notificationCount: { type: Number },
-  deleted: { type: Boolean, default: false },
-  lastGoalReminderSentAt: { type: Date },
-  lastGoalProgressSentAt: { type: Date },
-  lastCheckInReminderSentAt: { type: Date },
-  lastBadPostureAlertSentAt: { type: Date },
-  // Off unless the user turns it on; never inferred from allowPushNotifications.
-  postureMonitoringEnabled: { type: Boolean, default: false },
-  timezone: { type: String },
-  lastPostureWakeSlotAt: { type: Date },
-  // SEC-29: incremented atomically by every password reset/change to revoke
-  // existing sessions. No default, on purpose: a default could be written back
-  // by an unrelated save() and undo a concurrent increment. Absent means 0.
-  tokenVersion: { type: Number, min: 0 },
-}, { timestamps: true });
 
 // The hourly wake job reads only monitoring users; index just those.
 AppUserSchema.index(
