@@ -12,6 +12,11 @@ import TokenBlacklist from '../models/TokenBlacklist';
 import { CustomException } from '../utils/customException';
 import { sendSuccess, sendError, requireAuthenticatedUserId } from '../utils/apiResponse';
 import { singleString } from '../utils/compat.util';
+import { postureMonitoringSchema } from '../validation/schemas/postureMonitoring.schema';
+import {
+  getPostureMonitoring,
+  updatePostureMonitoring,
+} from '../services/appUserServices/postureMonitoring.service';
 
 export class UserController {
   // -------------------------
@@ -358,6 +363,53 @@ export class UserController {
       logger.error('GetById Error:', error);
       if (error instanceof CustomException) sendError(res, 404, error.message);
       else sendError(res, 500, 'Internal server error.');
+    }
+  }
+
+  // -------------------------
+  // Update posture-monitoring consent and time zone (PUSH-01)
+  // -------------------------
+  // The account comes only from req.user; the body holds the preferences.
+  static async updatePostureMonitoring(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const userId = requireAuthenticatedUserId(req, res);
+    if (!userId) return;
+
+    const { error, value } = postureMonitoringSchema.validate(req.body, { abortEarly: false });
+    if (error) {
+      sendError(res, 400, 'Invalid posture-monitoring preferences.', error.message);
+      return;
+    }
+
+    try {
+      const preferences = await updatePostureMonitoring(userId, value);
+      if (!preferences) {
+        sendError(res, 404, 'User not found.');
+        return;
+      }
+      sendSuccess(res, preferences, 'Posture-monitoring preferences updated.', 200);
+    } catch (err: any) {
+      logger.error('UpdatePostureMonitoring Error:', err);
+      sendError(res, 500, 'Internal server error.');
+    }
+  }
+
+  // -------------------------
+  // Read posture-monitoring consent and time zone (PUSH-01)
+  // -------------------------
+  static async getPostureMonitoring(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const userId = requireAuthenticatedUserId(req, res);
+    if (!userId) return;
+
+    try {
+      const preferences = await getPostureMonitoring(userId);
+      if (!preferences) {
+        sendError(res, 404, 'User not found.');
+        return;
+      }
+      sendSuccess(res, preferences, 'Posture-monitoring preferences retrieved.', 200);
+    } catch (err: any) {
+      logger.error('GetPostureMonitoring Error:', err);
+      sendError(res, 500, 'Internal server error.');
     }
   }
 

@@ -225,6 +225,7 @@ Used for logging and UI indication of environment status.
 | `REMINDER_CRON_SCHEDULE` | Cron schedule (UTC) for the monthly re-engagement email | `0 9 14 * *` |
 | `REMINDER_ATTEMPT_LIMIT` | Per-recipient retry ceiling for a month's reminder: a send that failed is retried on a resumed run until it has been attempted this many times | `3` |
 | `REMINDER_MAX_EMAILS` | Repeat cap: a permanently dormant address receives at most this many monthly reminder emails before the job stops mailing it. The per-user count resets to 0 when the user is next active in the app (any signed-in request, or a login) | `6` |
+| `POSTURE_WAKE_JOB_ENABLED` | `false` disables the hourly data-only posture wake push (sent only to users who turned on posture monitoring, 08:00–22:00 in their time zone) | enabled |
 
 **Files:**
 - `src/utils/applicationConstants.ts`

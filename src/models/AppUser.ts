@@ -7,17 +7,9 @@ export interface IAppUser extends IUser {
   fcmToken: string;
   username: string;
   lastLoginDateTime: Date;
-  /**
-   * Last time the user was seen using the app: stamped on authenticated
-   * requests (throttled), at signup and at login. The reminder job's activity
-   * signal — lastLoginDateTime only records the last password entry, and the
-   * app restores sessions from a stored token without re-logging in.
-   */
   lastSeenAt?: Date;
   allowPushNotifications: boolean;
-  /** Email-channel opt-out for re-engagement mail; toggled off by the unsubscribe link. */
   allowReminderEmails: boolean;
-  /** Consecutive monthly reminder emails sent while dormant; reset to 0 when the user is next active (lastSeenAt stamp or login), capped by REMINDER_MAX_EMAILS. */
   reminderEmailCount: number;
   hasPaid: boolean;
   isGoalOn: boolean;
@@ -34,7 +26,9 @@ export interface IAppUser extends IUser {
   lastGoalProgressSentAt?: Date;
   lastCheckInReminderSentAt?: Date;
   lastBadPostureAlertSentAt?: Date;
-  /** SEC-29 session version; absent means 0. See parseTokenVersion in token.util. */
+  postureMonitoringEnabled: boolean;
+  timezone?: string;
+  lastPostureWakeSlotAt?: Date;
   tokenVersion?: number;
 }
 
@@ -74,11 +68,24 @@ const AppUserSchema: Schema = new Schema<IAppUser>({
   lastGoalProgressSentAt: { type: Date },
   lastCheckInReminderSentAt: { type: Date },
   lastBadPostureAlertSentAt: { type: Date },
+  // Off unless the user turns it on; never inferred from allowPushNotifications.
+  postureMonitoringEnabled: { type: Boolean, default: false },
+  timezone: { type: String },
+  lastPostureWakeSlotAt: { type: Date },
   // SEC-29: incremented atomically by every password reset/change to revoke
   // existing sessions. No default, on purpose: a default could be written back
   // by an unrelated save() and undo a concurrent increment. Absent means 0.
   tokenVersion: { type: Number, min: 0 },
 }, { timestamps: true });
+
+// The hourly wake job reads only monitoring users; index just those.
+AppUserSchema.index(
+  { postureMonitoringEnabled: 1 },
+  {
+    name: 'postureMonitoringEnabled_true',
+    partialFilterExpression: { postureMonitoringEnabled: true },
+  }
+);
 
 const AppUser = mongoose.models.AppUser || mongoose.model<IAppUser>('AppUser', AppUserSchema);
 
