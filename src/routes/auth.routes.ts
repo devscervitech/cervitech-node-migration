@@ -5,7 +5,8 @@ import { authenticateJWT, authorizeRole } from '../middlewares/auth.middleware.j
 import { authRateLimit } from '../middlewares/authRateLimit.middleware';
 
 const router = Router();
-const signupRateLimit = authRateLimit('app-signup', 5, 60 * 60 * 1000);
+// Widened for CGNAT: many real users share one carrier IP on mobile networks.
+const signupRateLimit = authRateLimit('app-signup', 20, 15 * 60 * 1000);
 const loginRateLimit = authRateLimit('app-login', 10, 15 * 60 * 1000);
 const resetRequestRateLimit = authRateLimit('app-reset-request', 5, 15 * 60 * 1000);
 const resetVerifyRateLimit = authRateLimit('app-reset-verify', 10, 15 * 60 * 1000);
