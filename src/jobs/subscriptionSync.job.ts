@@ -87,9 +87,16 @@ export const startSubscriptionSyncJob = () => {
         }
 
         if (!anyEntitled && !verificationFailed) {
-          await AppUser.updateOne({ _id: appUserId }, { $set: { hasPaid: false } });
-          revoked += 1;
-          logger.info(`Revoked hasPaid for user ${appUserId} (no remaining entitled subscription).`);
+          // Match only users still marked paid, so a user whose subscription
+          // lapsed long ago isn't rewritten and re-logged every 15 minutes.
+          const result = await AppUser.updateOne(
+            { _id: appUserId, hasPaid: { $ne: false } },
+            { $set: { hasPaid: false } }
+          );
+          if (result.modifiedCount > 0) {
+            revoked += 1;
+            logger.info(`Revoked hasPaid for user ${appUserId} (no remaining entitled subscription).`);
+          }
         }
       }
 
