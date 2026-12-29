@@ -215,6 +215,37 @@ router.get('/me', authenticateJWT, authorizeRole('APP_USER'), UserController.get
 
 /**
  * @openapi
+ * /users/me/response-rate:
+ *   post:
+ *     tags: [User]
+ *     summary: "Record that the caller opened a posture prompt"
+ *     description: >
+ *       Marks the caller's most recent unanswered prompt as responded to.
+ *       The app calls this when a posture notification is opened. Returns
+ *       recorded: false when there was no outstanding prompt to mark.
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Response recorded
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiSuccessResponse'
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Account role not permitted
+ */
+router.post(
+  '/me/response-rate',
+  authenticateJWT,
+  authorizeRole('APP_USER'),
+  UserController.recordPromptResponse
+);
+
+/**
+ * @openapi
  * /users/{id}:
  *   get:
  *     tags: [User]

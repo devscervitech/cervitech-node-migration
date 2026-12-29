@@ -291,6 +291,25 @@ export class UserController {
   }
 
   // -------------------------
+  // Record a response to a posture prompt
+  // -------------------------
+  // The app calls this when the user opens a posture notification. Until it
+  // existed every ResponseRate row stayed at response: 0, pinning the figure
+  // the Stats tab reports at 0% for everyone.
+  static async recordPromptResponse(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const userId = requireAuthenticatedUserId(req, res);
+    if (!userId) return;
+
+    try {
+      const recorded = await AppUserService.postResponseRateAsync(userId);
+      sendSuccess(res, { recorded }, 'Response recorded.');
+    } catch (error: any) {
+      logger.error('RecordPromptResponse Error:', error);
+      sendError(res, 500, error?.message || 'Failed to record response.');
+    }
+  }
+
+  // -------------------------
   // Update user profile
   // -------------------------
   // The id comes only from req.user (the verified token's stored account),
