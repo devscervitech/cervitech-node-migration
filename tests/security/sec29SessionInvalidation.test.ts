@@ -723,7 +723,7 @@ describe('a login racing a password reset', () => {
     expect(pause.paused).toBe(true);
     expect(login).toMatchObject({
       status: 400,
-      body: { success: false, message: 'An incorrect password provided. Please check password and try again.' },
+      body: { success: false, message: 'Invalid email/username or password.' },
     });
     expect(login.text).not.toMatch(/eyJ/);
     const stored = appUsers.get(APP_A)!;

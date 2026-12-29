@@ -51,10 +51,6 @@ function formatValidationError(error: { details: Array<{ message: string }> }): 
 // which can name the account and its stored fields.
 const PASSWORD_RESET_FAILED = 'Password reset failed. Please request a new reset code.';
 
-function escapeRegExpLiteral(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 type ChangePasswordResult =
   | { success: true; message: string }
   | { success: false; message: string; code?: 'INVALID_NEW_PASSWORD' };
@@ -300,33 +296,14 @@ export class AuthService {
     // Unknown, deleted and hash-less accounts do the same bcrypt work as a wrong
     // password before failing, so response time does not reveal which accounts
     // exist. Nothing account-specific is logged or returned.
-    if (!user || user.deleted || !user.password) {
+    const user = stored ? AppUser.hydrate(stored) : null;
+    if (!stored || !user || user.deleted || !user.password) {
       await performDummyPasswordVerification(password, model.password);
       return invalidCredentials;
-    if (!stored) {
-      return {
-        success: false,
-        message: 'This account does not exist. Please check the email or username provided.',
-      };
     }
-
-    const user = AppUser.hydrate(stored);
-
-    if (user.deleted) {
-      return {
-        success: false,
-        message: 'This account has been deleted. Please contact support if you believe this is an error.',
-      };
-    }
-
-    const incorrectPassword = {
-      success: false,
-      message: 'An incorrect password provided. Please check password and try again.',
-    };
 
     const passwordCheck = await verifyPasswordInput(password, user.password, model.password);
     if (!passwordCheck.isValid) return invalidCredentials;
-    if (!passwordCheck.isValid) return incorrectPassword;
 
     // Malformed stored version: no session is issued (controller's generic 500).
     const tokenVersion = sessionVersionForLogin(stored.tokenVersion);
@@ -339,7 +316,7 @@ export class AuthService {
         { _id: stored._id, password: stored.password, ...tokenVersionSnapshotFilter(stored.tokenVersion) },
         { $set: { password: await HashUtil.hash(passwordCheck.normalizedPassword) } }
       );
-      if (rehash.matchedCount === 0) return incorrectPassword;
+      if (rehash.matchedCount === 0) return invalidCredentials;
     }
 
     // The save below writes only the login fields set here; the password is

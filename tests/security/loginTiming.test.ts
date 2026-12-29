@@ -31,8 +31,9 @@ const SPACED_PASSWORD = 'Strong Pass1!';
 const PASSWORD_HASH = bcrypt.hashSync(PASSWORD, 4);
 const GENERIC_FAILURE = { success: false, message: 'Invalid email/username or password.' };
 
+/** Raw stored document, as login's single lean read returns it (SEC-29). */
 function storedUser(overrides: Record<string, unknown> = {}) {
-  return AppUser.hydrate({
+  return {
     _id: new mongoose.Types.ObjectId(),
     firstName: 'Ada',
     lastName: 'Lovelace',
@@ -42,7 +43,11 @@ function storedUser(overrides: Record<string, unknown> = {}) {
     prompt: 5,
     deleted: false,
     ...overrides,
-  });
+  };
+}
+
+function mockLookup(stored: Record<string, unknown> | null) {
+  vi.spyOn(AppUser, 'findOne').mockReturnValue({ lean: async () => stored } as any);
 }
 
 function login(password = PASSWORD) {
@@ -87,7 +92,7 @@ describe('performDummyPasswordVerification', () => {
 
 describe('AuthService.authenticatev1 timing-safe failures', () => {
   it('unknown account: runs dummy verification and returns the generic error', async () => {
-    vi.spyOn(AppUser, 'findOne').mockResolvedValue(null as any);
+    mockLookup(null);
 
     const result = await login();
 
@@ -98,9 +103,8 @@ describe('AuthService.authenticatev1 timing-safe failures', () => {
   });
 
   it('deleted account: runs dummy verification, never checks the real hash, and returns the same error', async () => {
-    const user = storedUser({ deleted: true });
-    vi.spyOn(AppUser, 'findOne').mockResolvedValue(user as any);
-    const save = vi.spyOn(user, 'save');
+    mockLookup(storedUser({ deleted: true }));
+    const save = vi.spyOn(AppUser.prototype, 'save');
 
     // Correct password: a deleted account must still fail identically.
     const result = await login();
@@ -112,16 +116,15 @@ describe('AuthService.authenticatev1 timing-safe failures', () => {
   });
 
   it('account without a stored hash: runs dummy verification instead of failing with a 500', async () => {
-    vi.spyOn(AppUser, 'findOne').mockResolvedValue(storedUser({ password: undefined }) as any);
+    mockLookup(storedUser({ password: undefined }));
 
     await expect(login()).resolves.toEqual(GENERIC_FAILURE);
     expect(performDummyPasswordVerification).toHaveBeenCalledOnce();
   });
 
   it('wrong password: returns the same generic error from the real check, without dummy work', async () => {
-    const user = storedUser();
-    vi.spyOn(AppUser, 'findOne').mockResolvedValue(user as any);
-    const save = vi.spyOn(user, 'save');
+    mockLookup(storedUser());
+    const save = vi.spyOn(AppUser.prototype, 'save');
 
     const result = await login('WrongPass1!');
 
@@ -133,12 +136,12 @@ describe('AuthService.authenticatev1 timing-safe failures', () => {
 
   it('an unknown account does the same number of bcrypt comparisons as a wrong password', async () => {
     for (const typed of [PASSWORD, SPACED_PASSWORD]) {
-      vi.spyOn(AppUser, 'findOne').mockResolvedValueOnce(null as any);
+      mockLookup(null);
       compare.mockClear();
       await login(typed);
       const unknownCount = compare.mock.calls.length;
 
-      vi.spyOn(AppUser, 'findOne').mockResolvedValueOnce(storedUser({ password: bcrypt.hashSync('Other1!pass', 4) }) as any);
+      mockLookup(storedUser({ password: bcrypt.hashSync('Other1!pass', 4) }));
       compare.mockClear();
       await login(typed);
       const wrongPasswordCount = compare.mock.calls.length;
@@ -151,10 +154,9 @@ describe('AuthService.authenticatev1 timing-safe failures', () => {
 
 describe('AuthService.authenticatev1 success is unchanged', () => {
   it('signs in with the correct password, saves only modified paths and returns a token', async () => {
-    const user = storedUser();
-    vi.spyOn(AppUser, 'findOne').mockResolvedValue(user as any);
-    const save = vi.spyOn(user, 'save').mockResolvedValue(user as any);
-    vi.spyOn(TokenUtil, 'generateAppUserToken').mockReturnValue('signed-token');
+    mockLookup(storedUser({ tokenVersion: 3 }));
+    const save = vi.spyOn(AppUser.prototype, 'save').mockResolvedValue(undefined as any);
+    const sign = vi.spyOn(TokenUtil, 'generateAppUserToken').mockReturnValue('signed-token');
 
     const result = await login();
 
@@ -168,6 +170,9 @@ describe('AuthService.authenticatev1 success is unchanged', () => {
     });
     expect(performDummyPasswordVerification).not.toHaveBeenCalled();
     expect(save).toHaveBeenCalledWith({ validateModifiedOnly: true });
+    const user = save.mock.contexts[0] as any;
+    // SEC-29: the token is signed for the version read with the verified hash.
+    expect(sign).toHaveBeenCalledWith(user, 3);
     expect(user.mobileChannel).toBe(MOBILE_CHANNEL.WEB);
     expect(user.lastLoginDateTime).toBeInstanceOf(Date);
   });

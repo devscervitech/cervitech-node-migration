@@ -214,9 +214,6 @@ describe('app-user password policy and username lookup', () => {
       password: currentHash,
     })) as any);
     const hash = vi.spyOn(HashUtil, 'hash').mockResolvedValue('replacement-hash');
-    const update = vi
-      .spyOn(AppUser, 'findByIdAndUpdate')
-      .mockImplementation((async () => null) as any);
     const update = vi.spyOn(AppUser, 'updateOne').mockImplementation(
       (async () => ({ matchedCount: 1, modifiedCount: 1 })) as any
     );
