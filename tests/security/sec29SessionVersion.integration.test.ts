@@ -343,7 +343,7 @@ describe('a login racing a password reset', () => {
     expect(pause.paused).toBe(true);
     expect(login).toEqual({
       success: false,
-      message: 'An incorrect password provided. Please check password and try again.',
+      message: 'Invalid email/username or password.',
     });
     const doc = await raw(AppUser, id);
     expect(doc?.tokenVersion).toBe(1);

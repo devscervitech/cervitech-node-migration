@@ -932,6 +932,18 @@ describe('operational scripts (test doubles, no database)', () => {
       expect(output()).toContain('No AppUser records were found in cervitechdb.');
       expect(collection.updateOne).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(1);
+    });
+
+    it('does not connect or echo the value when MONGODB_URI is not a MongoDB URI', async () => {
+      vi.stubEnv('MONGODB_URI', `https://ops-user:${DB_PASSWORD}@db.internal`);
+      await runExpectingEarlyExit([]);
+
+      expect(connectDatabase).not.toHaveBeenCalled();
+      expect(output()).toContain('No connection was attempted.');
+      expectNoSensitiveOutput(output());
+    });
+  });
+
   // NECK-01: read-only dry run of retry duplicates (same appUserId and
   // dateTimeRecorded to the millisecond). Deletes nothing.
   describe('audit-neck-angle-duplicates', () => {
@@ -1283,10 +1295,6 @@ describe('operational scripts (test doubles, no database)', () => {
 
     it('does not connect or echo the value when MONGODB_URI is not a MongoDB URI', async () => {
       vi.stubEnv('MONGODB_URI', `https://ops-user:${DB_PASSWORD}@db.internal`);
-      await runExpectingEarlyExit([]);
-
-      expect(connectDatabase).not.toHaveBeenCalled();
-      expect(output()).toContain('No connection was attempted.');
       vi.resetModules();
       await SCRIPTS['audit-duplicate-push-tokens.ts']();
       await vi.waitFor(() => expect(process.exitCode).toBe(1));
